@@ -1,0 +1,12 @@
+/*
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/run.bat
+!/fdmfem/
+/fdmfem/*
+!/fdmfem/*.py
+!/fdmfem/mechanics.json
+!/tests/
+/tests/*
+!/tests/test_*.py
