@@ -4,13 +4,17 @@ Compare print settings for one FDM part under a static load. The app reads local
 
 ## Run on Windows
 
-Install Python 3.11 or later with Tk and Bambu Studio. Open a terminal in this directory.
+Install Python 3.11 or later and Bambu Studio. Open a terminal in this directory.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\run.bat
 ```
+
+The launcher starts a loopback server and opens the 3D workspace in your browser. Keep the terminal open while you work. Stop the server with Ctrl+C. The last eight uploaded models are held in a temporary directory until normal shutdown. The upload limit is 64 MiB per file. Set REA_PRINTER to an exact machine profile name or put that name in .venv/printer.txt when using run.bat.
+
+The example is a synthetic perforated bracket. The app solves it with an available material record when possible. Its loads and restraints are cleared when you open your own part.
 
 Open a closed STL in millimeters or a 3MF with one printable solid. Orient the part for printing before export. The build axis is +Z. A 3MF uses its placed geometry. Export a plain mesh without modifiers, overlapping components, negative volumes or supports. Embedded print settings are ignored.
 
@@ -19,6 +23,16 @@ Open a closed STL in millimeters or a 3MF with one printable solid. Orient the p
 3. Enter the total force in newtons as three comma-separated components. For example, `0,0,-20` applies 20 N downward, spread uniformly over the selected faces. Fixed nodes are clamped in all directions.
 4. Set the required safety factor and voxel size. The extra wall counts and fill percentages are editable search values. Leave both blank to run the selected profile alone.
 5. Choose **Compare settings**. The report identifies the lowest estimated part mass among trials meeting the target. An empty recommendation means no trial qualified. Apply the reported wall count, fill percentage and pattern to the named process in Studio, then inspect the sliced part. The app never sends commands to a printer.
+
+## Inspect the solution
+
+Drag to orbit, shift-drag to pan and scroll to zoom. Double click to fit. With keyboard focus on the canvas, use the arrows, +, - and Home. Click an element to inspect its center values. On an outer plane the probe can assign that entire plane as the fixed or loaded region.
+
+The field selector switches between geometry, von Mises stress, displacement magnitude, safety factor, signed Z normal stress and shear magnitude on Z planes. Stresses are effective cell averages in MPa. The safety factor uses the weakest local phase. Red denotes low safety or the high end of the selected stress scale. A greater-than-or-equal sign marks saturation of the safety color scale. The values in the probe remain uncapped. The mesh control outlines element faces. The shape control amplifies interpolated center displacements by the factor shown in the footer.
+
+Drag the Z slider to reveal internal cells. **Critical section** exposes the cell with the lowest safety factor. With **Resolve nominal print layers** enabled, run the analysis again to use the selected process layer height in Z. XY resolution remains adjustable. Solid skin directions alternate by layer. The preview before solving uses cubic cells. The model assumes perfect bonding at a constant nominal pitch. It does not reconstruct the first layer, adaptive heights or toolpaths. Z shear is a stress estimate, not a crack or delamination prediction.
+
+Use **Compare settings** to solve all requested candidates and **View** to calculate the field for a specific row. Save the JSON report for that view. It contains the chosen inputs, field columns, grid origin and spacing. Cell indices start at zero and the probe displays one-based section numbers.
 
 ## Command line
 
@@ -49,7 +63,7 @@ Example case for a synthetic cantilever, with paths relative to the case file
 }
 ```
 
-Either surface can instead be an axis-aligned box such as `[[0,0,0],[1,10,6]]` in mm. Boxes select exposed face centers inclusively. Fixed and loaded regions must have disjoint nodes. The solver requires a single connected mesh and limits the solve to 100,000 solid cells.
+Add `"layer_resolved": true` to enable nominal layer spacing. Either surface can instead be an axis-aligned box such as `[[0,0,0],[1,10,6]]` in mm. Boxes select exposed face centers inclusively. Fixed and loaded regions must have disjoint nodes. The solver requires a single connected mesh and limits the solve to 100,000 solid cells.
 
 ## Mechanical data
 

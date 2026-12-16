@@ -30,7 +30,7 @@ def main():
                     case[key] = args.case.parent / case[key]
             output = compare(catalog, **case)
         else:
-            from .desktop import launch
+            from .studio import launch
             launch(catalog)
             return
         print(json.dumps(output, indent=2, allow_nan=False))

@@ -104,9 +104,10 @@ class SlicedModel:
     height_mm: float = 0.0
 
 
-def _overhangs(m: np.ndarray) -> np.ndarray:
+def _overhangs(m: np.ndarray, h: float, dz: float) -> np.ndarray:
     """Find unsupported voxels above the first occupied layer at a 45 degree threshold."""
-    below_dil = ndimage.binary_dilation(m, structure=np.ones((3, 3, 1), bool))
+    reach = min(max(m.shape[:2]), int(dz / h))
+    below_dil = ndimage.maximum_filter(m, size=(2 * reach + 1, 2 * reach + 1, 1))
     below_empty = np.zeros(m.shape, dtype=bool)
     below_empty[:, :, 1:] = m[:, :, 1:] & ~below_dil[:, :, :-1]
     zmin = np.argmax(m.any(axis=(0, 1)))
@@ -114,20 +115,20 @@ def _overhangs(m: np.ndarray) -> np.ndarray:
     return below_empty
 
 
-def support_area_mm2(m: np.ndarray, h: float) -> float:
-    return float(_overhangs(m).sum() * h * h)
+def support_area_mm2(m: np.ndarray, h: float, dz: float | None = None) -> float:
+    return float(_overhangs(m, h, h if dz is None else dz).sum() * h * h)
 
 
-def support_volume_mm3(m: np.ndarray, h: float) -> float:
+def support_volume_mm3(m: np.ndarray, h: float, dz: float | None = None) -> float:
     """Measure empty columns under overhangs down to the build plate or part."""
-    ov = _overhangs(m)
+    ov = _overhangs(m, h, h if dz is None else dz)
     zmin = int(np.argmax(m.any(axis=(0, 1))))
     col = np.zeros(m.shape[:2], bool)
     n = 0
     for k in range(m.shape[2] - 2, zmin - 1, -1):
         col = (col | ov[:, :, k + 1]) & ~m[:, :, k]
         n += int(col.sum())
-    return float(n * h ** 3)
+    return float(n * h ** 2 * (h if dz is None else dz))
 
 
 def build_height_mm(m: np.ndarray, h: float) -> float:
@@ -138,6 +139,7 @@ def build_height_mm(m: np.ndarray, h: float) -> float:
 def slice_model(vm: VoxelModel, s: PrintSettings, mat) -> SlicedModel:
     m = vm.mask
     h = vm.h
+    dz = vm.spacing[2]
     nz = m.shape[2]
     pad = np.pad(m, 1, constant_values=False)
 
@@ -171,8 +173,8 @@ def slice_model(vm: VoxelModel, s: PrintSettings, mat) -> SlicedModel:
     f_wall = np.clip((s.wall_thickness() - d2[I, J, K] + h) / h, 0., 1.)
     t_top = max(s.top_shell_layers * s.layer_height, s.top_shell_thickness)
     t_bot = max(s.bottom_shell_layers * s.layer_height, s.bottom_shell_thickness)
-    f_top = np.clip((t_top - (up[I, J, K] - 1) * h) / h, 0, 1) if t_top > 0 else 0 * f_wall
-    f_bot = np.clip((t_bot - (dn[I, J, K] - 1) * h) / h, 0, 1) if t_bot > 0 else 0 * f_wall
+    f_top = np.clip((t_top - (up[I, J, K] - 1) * dz) / dz, 0, 1) if t_top > 0 else 0 * f_wall
+    f_bot = np.clip((t_bot - (dn[I, J, K] - 1) * dz) / dz, 0, 1) if t_bot > 0 else 0 * f_wall
     f_shell = (1 - f_wall) * np.maximum(f_top, f_bot)
     f_inf = 1.0 - f_wall - f_shell
 
@@ -183,10 +185,10 @@ def slice_model(vm: VoxelModel, s: PrintSettings, mat) -> SlicedModel:
     er = ndimage.binary_erosion(pad, structure=ndimage.generate_binary_structure(3, 1))[1:-1, 1:-1, 1:-1]
     surface = ~er[I, J, K]
 
-    vol = h ** 3 / 1000.0
+    vol = h * h * dz / 1000.0
     solid = (f_wall + f_shell) * getattr(mat, "fill_solid", 1.)
     mass = mat.density * vol * float(np.sum(solid + f_inf * s.sparse_infill_density))
-    support = support_area_mm2(m, h)
+    support = support_area_mm2(m, h, dz)
 
     return SlicedModel(vm, idx, f_wall, f_shell, f_inf, tdir, surface, mass, support, s,
-                       support_mm3=support_volume_mm3(m, h), height_mm=build_height_mm(m, h))
+                       support_mm3=support_volume_mm3(m, h, dz), height_mm=build_height_mm(m, dz))

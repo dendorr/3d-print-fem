@@ -32,6 +32,24 @@ class SolverTests(unittest.TestCase):
         self.assertAlmostEqual(result.safety_factor, self.material.bead_strengths()[0] / stress, places=4)
         self.assertEqual(result.phase, "wall")
 
+    def test_bonded_layer_fields(self):
+        # The four 0.25 mm layers span exactly 1 mm in Z.
+        self.part.vm.layer_mm = .25
+        fixed = [[0, 0, 0], [4, 12, 0]]
+        load = [[0, 0, 1], [4, 12, 1]]
+        result, field = solve(self.part, self.settings, self.material, fixed, load, [0, 0, 96],
+                              with_field=True)
+        self.assertEqual(field["spacing"], [1., 1., .25])
+        cells = np.array(field["cells"])
+        stress = 96 / (4 * 12)
+        z = (cells[:, 2] + .5) * .25
+        np.testing.assert_allclose(cells[:, 3], self.material.sigma_z / stress, rtol=1e-5)
+        np.testing.assert_allclose(cells[:, 6], z * stress / self.material.E_z, rtol=1e-5)
+        np.testing.assert_allclose(cells[:, 7:9], stress, rtol=1e-5)
+        np.testing.assert_allclose(cells[:, 9], 0, atol=1e-5)
+        self.assertEqual(cells[:, 3].min(), result.safety_factor)
+        self.assertAlmostEqual(result.displacement_mm, stress / self.material.E_z, places=6)
+
     def test_surface_selection(self):
         for box in (self.fixed, [[7, 7, 7], [8, 8, 8]], [[1, 1, 1], [0, 0, 0]]):
             with self.assertRaises(ValueError):

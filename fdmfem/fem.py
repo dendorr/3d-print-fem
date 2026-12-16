@@ -59,21 +59,22 @@ def _B_at(xi, eta, zeta, h):
     return B
 
 
-def element_basis(h: float):
+def element_basis(h):
+    spacing = np.broadcast_to(np.asarray(h, float), (3,))
     g = 1 / np.sqrt(3)
     G = np.zeros((6, 6, 24, 24))
-    w = (h / 2) ** 3
+    w = np.prod(spacing / 2)
     for xi in (-g, g):
         for eta in (-g, g):
             for ze in (-g, g):
-                B = _B_at(xi, eta, ze, h)
+                B = _B_at(xi, eta, ze, spacing)
                 G += w * np.einsum("ia,jb->ijab", B, B)
-    B0 = _B_at(0.0, 0.0, 0.0, h)
+    B0 = _B_at(0.0, 0.0, 0.0, spacing)
     return G.reshape(36, 576), B0
 
 
 class VoxelFEM:
-    def __init__(self, idx: np.ndarray, h: float, origin: np.ndarray):
+    def __init__(self, idx: np.ndarray, h: float | np.ndarray, origin: np.ndarray):
         self.idx = idx
         E = len(idx)
         n = idx.max(0) + 2
@@ -118,15 +119,16 @@ class VoxelFEM:
         return sp.bsr_matrix((data, cols, indptr), shape=(self.ndof, self.ndof))
 
     def surface_faces(self, mask):
-        """Return the node indices of each exposed quadrilateral."""
+        """Return nodes and normal axes of exposed quadrilaterals."""
         padded = np.pad(mask, 1)
-        faces = []
+        faces, axes = [], []
         for (axis, side), corners in FACE_LOCAL.items():
             neighbor = self.idx + 1
             neighbor[:, axis] += 2 * side - 1
             outside = ~padded[tuple(neighbor.T)]
             faces.append(self.enodes[outside][:, corners])
-        return np.concatenate(faces)
+            axes.append(np.full(len(faces[-1]), axis))
+        return np.concatenate(faces), np.concatenate(axes)
 
     def rigid_modes(self) -> np.ndarray:
         xyz = self.node_xyz - self.node_xyz.mean(0)

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from fdmfem.analysis import compare
+from fdmfem.analysis import analyze, compare
 from fdmfem.materials import material_for
 from fdmfem.geometry import load_mesh, rotation_to_z, voxelize_mesh
 from fdmfem.slicer import PrintSettings, slice_model
@@ -57,7 +57,16 @@ class GeometryTests(unittest.TestCase):
         self.assertAlmostEqual(full.mass_g, .480 * material.density)
         self.assertLess(part.mass_g, full.mass_g)
 
-    def test_screening(self):
+    def test_layer_origin_and_partial_height(self):
+        mesh = load_mesh(self.block()) + [0., 0., 2.341]
+        grid = voxelize_mesh(mesh, np.eye(3), 1., layer_mm=.16)
+        # 62.5 pitches, with the last center on the top face, covers 63 uniform layers.
+        self.assertEqual(grid.mask.sum(), 6 * 8 * 63)
+        self.assertAlmostEqual(grid.centers_build(np.argwhere(grid.mask))[:, 2].min(), 2.421)
+        with self.assertRaisesRegex(ValueError, "too large"):
+            voxelize_mesh(mesh, np.eye(3), 1., layer_mm=1e-8)
+
+    def screening_case(self):
         config = dict(filament_id="sample", filament_density=["1.2"], wall_loops="1",
                       sparse_infill_density="15%", sparse_infill_pattern="grid",
                       layer_height="0.2", top_shell_layers="2", bottom_shell_layers="2",
@@ -74,6 +83,36 @@ class GeometryTests(unittest.TestCase):
         args = dict(catalog=catalog, model=self.block(), printer="P", filament="F", process="S",
                     fixed="Z-", loaded="Z+", force_n=[1, 0, 0], voxel_mm=1.,
                     walls=[2], infill_pct=[30, 100], material_file=data)
+        return args
+
+    def test_fields(self):
+        args = self.screening_case()
+        args.update(walls=2, infill_pct=100, voxel_mm=2., target=1)
+        for layers, nz in ((False, 5), (True, 50)):
+            data = analyze(**args, layer_resolved=layers)
+            json.dumps(data, allow_nan=False)
+            self.assertEqual(data["layer_mm"], .2)
+            result = data["result"]
+            self.assertEqual(result["walls"], 2)
+            self.assertAlmostEqual(result["mass_g"], .480 * 1.2)
+            field = data["field"]
+            self.assertEqual(field["spacing"], [2., 2., 10. / nz])
+            cells = np.asarray(field["cells"])
+            self.assertEqual(cells.shape, (3 * 4 * nz, 10))
+            self.assertEqual(cells[:, 3].min(), result["safety_factor"])
+            center = field["origin"] + (cells[cells[:, 3].argmin(), :3] + .5) * field["spacing"]
+            np.testing.assert_allclose(center, result["critical_point_mm"])
+
+        args.update(walls=None, infill_pct=None, layer_resolved=True)
+        one = analyze(**args)["result"]
+        args.update(walls=(), infill_pct=())
+        report = compare(**args)
+        self.assertTrue(report["layer_resolved"])
+        self.assertAlmostEqual(report["candidates"][0]["safety_factor"], one["safety_factor"], places=3)
+
+    def test_screening(self):
+        args = self.screening_case()
+        catalog = args["catalog"]
         report = compare(**args, target=1)
         json.dumps(report, allow_nan=False)
         self.assertEqual(len(report["candidates"]), 6)

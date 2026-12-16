@@ -166,34 +166,44 @@ class VoxelModel:
     origin: np.ndarray
     h: float
     R: np.ndarray
+    layer_mm: float | None = None
+
+    @property
+    def spacing(self):
+        return np.array([self.h, self.h, self.h if self.layer_mm is None else self.layer_mm])
 
     def centers_build(self, idx: np.ndarray) -> np.ndarray:
-        return self.origin + (idx + 0.5) * self.h
+        return self.origin + (idx + 0.5) * self.spacing
 
     def to_cad(self, pts_build: np.ndarray) -> np.ndarray:
         return pts_build @ self.R
 
 
-def _grid_for_bounds(lo, hi, h, pad=2):
-    lo = np.floor(lo / h) * h - pad * h
-    hi = np.ceil(hi / h) * h + pad * h
-    cells = np.rint((hi - lo) / h)
-    if not np.isfinite(cells).all() or cells.prod() > 10_000_000:
+def _grid_for_bounds(lo, hi, h, layer_mm=None, pad=2):
+    spacing = np.array([h, h, h if layer_mm is None else layer_mm])
+    origin = (np.floor(lo / spacing) - pad) * spacing
+    if layer_mm is not None:
+        # Align the first nominal layer with the bottom of a translated part.
+        origin[2] = lo[2] - pad * layer_mm
+    cells = np.ceil((hi - origin) / spacing) + pad
+    if not np.isfinite(cells).all() or np.any(cells < 1) or cells.prod() > 10_000_000:
         raise ValueError("Voxel grid too large. Increase voxel size or check mesh units.")
-    n = cells.astype(int)
-    return lo, n
+    return origin, cells.astype(int)
 
 
-def voxelize_mesh(tris_cad: np.ndarray, R: np.ndarray, h: float, grid=None) -> VoxelModel:
+def voxelize_mesh(tris_cad: np.ndarray, R: np.ndarray, h: float, grid=None, *, layer_mm=None) -> VoxelModel:
     """Fill a closed mesh using ray parity along the build axis."""
     if not np.isfinite(h) or h <= 0:
         raise ValueError("Voxel size must be positive and finite")
+    dz = h if layer_mm is None else layer_mm
+    if not np.isfinite(dz) or dz <= 0:
+        raise ValueError("Layer spacing must be positive and finite")
     if not len(tris_cad) or not np.isfinite(tris_cad).all():
         raise ValueError("Mesh must contain finite coordinates")
     T = tris_cad.reshape(-1, 3) @ R.T
     T = T.reshape(-1, 3, 3)
     if grid is None:
-        lo, n = _grid_for_bounds(T.reshape(-1, 3).min(0), T.reshape(-1, 3).max(0), h)
+        lo, n = _grid_for_bounds(T.reshape(-1, 3).min(0), T.reshape(-1, 3).max(0), h, layer_mm)
     else:
         lo, n = np.asarray(grid[0], float), np.asarray(grid[1], int)
     eps = h * 1e-4 * math.pi / 3
@@ -241,7 +251,7 @@ def voxelize_mesh(tris_cad: np.ndarray, R: np.ndarray, h: float, grid=None) -> V
         cols_i.append(ci[ins]); cols_j.append(cj[ins]); zs.append(zc[ins])
         start = stop
     if not cols_i:
-        return VoxelModel(np.zeros(n, dtype=bool), lo, h, R)
+        return VoxelModel(np.zeros(n, dtype=bool), lo, h, R, layer_mm)
     ci = np.concatenate(cols_i); cj = np.concatenate(cols_j); zc = np.concatenate(zs)
     col = ci * n[1] + cj
     order = np.lexsort((zc, col))
@@ -255,8 +265,9 @@ def voxelize_mesh(tris_cad: np.ndarray, R: np.ndarray, h: float, grid=None) -> V
     enter = rank % 2 == 0
     idx_e = np.nonzero(enter)[0]
     z0 = zc[idx_e]; z1 = zc[idx_e + 1]
-    k0 = np.ceil((z0 - lo[2]) / h - 0.5).astype(int)
-    k1 = np.floor((z1 - lo[2]) / h - 0.5).astype(int)
+    # Include centers coincident with an exterior face despite ray interpolation noise.
+    k0 = np.ceil((z0 - lo[2]) / dz - 0.5 - 1e-9).astype(int)
+    k1 = np.floor((z1 - lo[2]) / dz - 0.5 + 1e-9).astype(int)
     valid = k1 >= k0
     I, J = ci[idx_e][valid], cj[idx_e][valid]
     k0, k1 = np.clip(k0[valid], 0, n[2]), np.clip(k1[valid] + 1, 0, n[2])
@@ -264,4 +275,4 @@ def voxelize_mesh(tris_cad: np.ndarray, R: np.ndarray, h: float, grid=None) -> V
     np.add.at(diff, (I, J, k0), 1)
     np.add.at(diff, (I, J, k1), -1)
     mask = np.cumsum(diff, axis=2, dtype=np.int32)[:, :, :n[2]] > 0
-    return VoxelModel(mask, lo, h, R)
+    return VoxelModel(mask, lo, h, R, layer_mm)

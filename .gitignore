@@ -10,3 +10,9 @@
 !/tests/
 /tests/*
 !/tests/test_*.py
+!/fdmfem/web/
+/fdmfem/web/*
+!/fdmfem/web/index.html
+!/fdmfem/web/style.css
+!/fdmfem/web/app.js
+!/fdmfem/web/viewer.js
