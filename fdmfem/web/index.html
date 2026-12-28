@@ -16,7 +16,7 @@
     <button id="demo">Example study</button>
     <button id="export" disabled><i data-icon="save"></i>Save report</button>
     <button id="open"><i data-icon="open"></i>Open part</button>
-    <input id="upload" type="file" accept=".stl,.3mf" hidden>
+    <input id="upload" type="file" accept=".stl,.3mf,.step,.stp" hidden>
   </div>
 </header>
 <main>
@@ -95,7 +95,7 @@
   <form method="dialog"><button class="icon" aria-label="Close">×</button></form>
   <h2>Run a static study</h2>
   <ol>
-    <li>Explore the example or open a single closed STL in mm or a single-part 3MF. Orient it for printing before export.</li>
+    <li>Explore the example or open a closed STL in mm, a single-part 3MF, or a STEP solid (.step, .stp). Orient the part for printing before export.</li>
     <li>Choose a printer, filament and process. A print preset alone cannot predict strength. Load a local mechanical data file when required.</li>
     <li>Click an outer face or use the selectors. Choose the extreme plane held still and the plane carrying a distributed force. Enter the force components in newtons. A downward load has a negative Z value.</li>
     <li>Run the analysis. Switch fields, drag the section slider and click a cell for estimated values. The deformed shape is amplified for visibility.</li>

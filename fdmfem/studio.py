@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 from tempfile import TemporaryDirectory
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit
@@ -12,7 +13,7 @@ import webbrowser
 import numpy as np
 
 from . import analysis
-from .geometry import load_mesh, voxelize_mesh
+from .geometry import MESH_EXTENSIONS, load_mesh, voxelize_mesh
 from .materials import material_for
 
 _WEB = Path(__file__).with_name("web")
@@ -58,8 +59,8 @@ class Studio(ThreadingHTTPServer):
 
     def upload(self, name, data):
         suffix = Path(name).suffix.lower()
-        if suffix not in (".stl", ".3mf"):
-            raise ValueError("Choose an STL or 3MF file.")
+        if suffix not in MESH_EXTENSIONS:
+            raise ValueError("Choose an STL, 3MF or STEP (.step, .stp) file.")
         token = secrets.token_urlsafe(24)
         path = self.directory / (token + suffix)
         path.write_bytes(data)
@@ -115,6 +116,20 @@ class Studio(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 15
+    unread = False
+
+    def finish(self):
+        # Closing a socket with unread data resets it on Windows and the client loses the reply.
+        if self.unread:
+            try:
+                self.wfile.flush()
+                self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(1)
+                while self.connection.recv(1 << 20):
+                    pass
+            except OSError:
+                pass
+        super().finish()
 
     def log_message(self, *args):
         # Request URLs can contain local file names.
@@ -159,6 +174,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(411, {"error": "A single content length is required."})
                 size = int(self.headers["Content-Length"])
                 if not 0 < size <= (_UPLOAD_LIMIT if upload else 512 * 1024):
+                    self.unread = True
                     return self._send(413, {"error": "Empty or oversized request. Model limit is 64 MiB."})
                 body = self.rfile.read(size)
                 if len(body) != size:

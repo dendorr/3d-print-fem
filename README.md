@@ -16,7 +16,7 @@ The launcher starts a loopback server and opens the 3D workspace in your browser
 
 The example is a synthetic perforated bracket. The app solves it with an available material record when possible. Its loads and restraints are cleared when you open your own part.
 
-Open a closed STL in millimeters or a 3MF with one printable solid. Orient the part for printing before export. The build axis is +Z. A 3MF uses its placed geometry. Export a plain mesh without modifiers, overlapping components, negative volumes or supports. Embedded print settings are ignored.
+Open a closed STL in millimeters, a 3MF with one printable solid, or a STEP file (.step or .stp) with one closed solid. STEP import uses the local SolidCraft CLI to tessellate the solid in millimeters. Install SolidCraft in its default Windows location or put `solidcraft-cli` on PATH. Orient the part for printing before export. The build axis is +Z. A 3MF uses its placed geometry. Export a plain mesh without modifiers, overlapping components, negative volumes or supports. Embedded print settings are ignored.
 
 1. Choose a printer with nozzle diameter, a compatible filament and a process.
 2. Select the fixed and loaded faces. X- selects only exposed voxel faces on the minimum X plane. A curved end may touch the plane at just one cell. Use explicit regions in a JSON case when that selection is inappropriate.

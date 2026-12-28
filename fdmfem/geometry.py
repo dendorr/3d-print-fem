@@ -1,15 +1,22 @@
 """CAD geometry in mm. Build coordinates are R @ x_cad, with +Z up."""
 from __future__ import annotations
 
+import json
 import math
+import os
 import re
+import shutil
 import struct
+import subprocess
 import zipfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
+
+MESH_EXTENSIONS = (".stl", ".3mf", ".step", ".stp")
 
 
 def read_stl(path: str) -> np.ndarray:
@@ -130,16 +137,41 @@ def _read_build(archive):
     return ThreeMF(mesh, rotation, name, placed[:3, 3] * scale)
 
 
+def read_step(path) -> np.ndarray:
+    """Tessellate one closed STEP solid in millimeters using the local SolidCraft CLI."""
+    installed = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "SolidCraft" / "solidcraft-cli.exe"
+    cli = str(installed) if installed.is_file() else shutil.which("solidcraft-cli")
+    if cli is None:
+        raise ValueError("STEP import requires SolidCraft CLI. Install SolidCraft or add solidcraft-cli to PATH.")
+    with TemporaryDirectory() as directory:
+        mesh = Path(directory) / "part.stl"
+        metadata = Path(directory) / "part.json"
+        try:
+            subprocess.run([cli, "run", "--in", str(Path(path).resolve()), "--out", str(mesh),
+                            "--json-out", str(metadata), "--quiet"], check=True, timeout=60,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            bodies = json.loads(metadata.read_text(encoding="utf-8"))["bodies"]
+            if len(bodies) != 1 or bodies[0]["closed"] is not True:
+                raise ValueError("Export exactly one closed solid per STEP file.")
+            return read_stl(mesh)
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("STEP conversion timed out. Try exporting a simpler part.") from exc
+        except (OSError, subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError) as exc:
+            raise ValueError("Could not convert the STEP file. Export a valid STEP solid.") from exc
+
+
 def load_mesh(path) -> np.ndarray:
-    """Return triangles in mm. STL uses file coordinates, 3MF uses placed coordinates."""
+    """Return triangles in mm, using placed coordinates for 3MF."""
     suffix = Path(path).suffix.lower()
     if suffix == ".stl":
         triangles = read_stl(path)
     elif suffix == ".3mf":
         part = read_3mf(path)
         triangles = part.triangles_cad @ part.build_rotation.T + part.translation
+    elif suffix in (".step", ".stp"):
+        triangles = read_step(path)
     else:
-        raise ValueError("Expected an STL or 3MF mesh")
+        raise ValueError("Expected an STL, 3MF or STEP file")
     if not np.isfinite(triangles).all():
         raise ValueError("Mesh contains non-finite coordinates")
     return triangles

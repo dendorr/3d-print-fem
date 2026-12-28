@@ -49,6 +49,25 @@ class StudioTests(unittest.TestCase):
         self.request("/api/preview", {"model": "../file.stl", "voxel_mm": 2}, 400)
         self.request("/api/upload?name=part.txt", b"invalid", 400)
 
+    def test_step_upload_and_validation(self):
+        bodies = [{"closed": True}]
+
+        def convert(args, **kwargs):
+            self.assertEqual(Path(args[args.index("--in") + 1]).read_bytes(), b"STEP input")
+            Path(args[args.index("--out") + 1]).write_bytes(demo_stl())
+            Path(args[args.index("--json-out") + 1]).write_text(json.dumps({"bodies": bodies}))
+
+        with patch("fdmfem.geometry.shutil.which", return_value="solidcraft-cli"), \
+             patch("fdmfem.geometry.subprocess.run", side_effect=convert):
+            for name in ("part.STP", "part.step"):
+                model = self.request(f"/api/upload?name={name}", b"STEP input")
+                result = self.request("/api/preview", {"model": model["model"], "voxel_mm": 2})
+                self.assertTrue(result["field"]["cells"])
+            expected = set(self.server.directory.iterdir())
+            bodies.append({"closed": True})
+            self.request("/api/upload?name=assembly.step", b"STEP input", 400)
+            self.assertEqual(set(self.server.directory.iterdir()), expected)
+
     def test_http_boundaries(self):
         self.request("/api/demo", Host="example.org", status=403)
         self.request("/api/preview", {}, 403, Origin="http://example.org")
