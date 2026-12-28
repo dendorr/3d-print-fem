@@ -19,6 +19,7 @@ from .materials import material_for
 _WEB = Path(__file__).with_name("web")
 _ASSETS = {"/": "text/html", "/index.html": "text/html", "/app.js": "text/javascript",
            "/viewer.js": "text/javascript", "/style.css": "text/css"}
+_ASSETS |= {f"/scene/{p.name}": "text/javascript" for p in (_WEB / "scene").glob("*.js")}
 _UPLOAD_LIMIT = 64 * 1024**2
 _FIELDS = {"printer", "filament", "process", "fixed", "loaded", "force_n", "target",
            "voxel_mm", "walls", "infill_pct", "layer_resolved"}
@@ -151,7 +152,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self):
         srv = self.server
-        post = self.command == "POST"
+        post = self.unread = self.command == "POST"
         origins = self.headers.get_all("Origin", [])
         if (self.headers.get_all("Host") != [srv.host]
                 or ((post or origins) and origins != [srv.url])
@@ -174,9 +175,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(411, {"error": "A single content length is required."})
                 size = int(self.headers["Content-Length"])
                 if not 0 < size <= (_UPLOAD_LIMIT if upload else 512 * 1024):
-                    self.unread = True
                     return self._send(413, {"error": "Empty or oversized request. Model limit is 64 MiB."})
                 body = self.rfile.read(size)
+                self.unread = False
                 if len(body) != size:
                     raise ValueError("Incomplete request.")
                 result = (srv.upload(query["name"][0], body) if upload

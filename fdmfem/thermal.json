@@ -1,0 +1,71 @@
+{
+  "note": "Every value is [value, source id]. 'estimate' is an engineering guess, not a measurement: calibrate it with your own coupons.",
+  "sources": {
+    "bambu_basic": "Bambu Lab, PETG Basic Technical Data Sheet (mirror: https://www.additive-x.com/shop/mpattachments/file/viewonline/id/580/product_id/2330). Specimens: nozzle 255 C, bed 70 C, 150 mm/s, 100% infill, annealed 65 C 8 h.",
+    "bambu_hf": "Bambu Lab, PETG HF Technical Data Sheet V1.0 (mirror: https://botland.com.pl/img/art/inne/25540_karta_produktu.pdf). Specimens: nozzle 255 C, bed 70 C, 200 mm/s, 100% infill, annealed 75 C 8 h.",
+    "bambu_pla": "Bambu Lab, PLA Basic Technical Data Sheet (https://cdn.shopify.com/s/files/1/0380/5149/files/Bambu_PLA_Basic_Technical_Data_Sheet.pdf), seen in search result only.",
+    "eastman": "Eastman, Eastar 6763 PETG data sheet (https://productcatalog.eastman.com/tds/ProdDatasheet.aspx?pn=Eastar+6763+copolyester), seen in search result only: k 0.21 W/mK, cp 1.76-1.97 kJ/kgK (100-200 C), CTE 5.1e-5 /K.",
+    "wlf": "Williams, Landel, Ferry (1955) universal constants at Tg, C1 17.44, C2 51.6 K (https://en.wikipedia.org/wiki/Williams%E2%80%93Landel%E2%80%93Ferry_equation).",
+    "costa2021": "Costa, Duarte, Covas (2021), Computers 10(2):19, doi:10.3390/computers10020019: natural convection 30 W/m2K, filament-filament contact conductance 200 W/m2K.",
+    "allum2020": "Allum, Moetazedian, Gleadall, Silberschmidt (2020), Additive Manufacturing, doi:10.1016/j.addma.2020.101297 (PLA): interface has bulk strength over five layer heights and widths; layer time had no influence.",
+    "lambiase2024": "Lambiase, Pace, Andreucci, Paoletti (2024), Int. J. Adv. Manuf. Technol. 133:6111, doi:10.1007/s00170-024-14111-8 (PLA, upright tensile): 25/21.5/21 MPa at 21/63/105 s, substrate 51/42 C at 21/105 s. Used as a check in tests, not as a fit.",
+    "rpj_fit": "Fit of one constant (weld time) to Z strength against previous-layer temperature, fibre-filled PETG, large-format pellet extrusion: 'Interlayer temperature optimisation', Rapid Prototyping Journal 31(3):599 (https://www.research.autodesk.com/app/uploads/2025/01/RPJ_InterlayerTemperatureOptimisation_FinalProof.pdf). 70/90/110/130 C gave 24.0/26.9/27.2/31.9 MPa. Result 0.046 s at 230 C lies inside the 0.1-100 ms equivalent weld times of Seppala et al. (2017), Soft Matter 13:6761, doi:10.1039/C7SM00950J (ABS). It cancels out of bond_factor (only ratios of healing are used).",
+    "azcaray2026": "Azcaray et al. (2026), Applied Sciences 16(19):9401, doi:10.3390/app16199401: PETG, crack running between filament layers, G_Ic 1.327 kJ/m2.",
+    "casavola2017": "Casavola et al. (2017), Polymer Testing 58:249, doi:10.1016/j.polymertesting.2017.01.003, hole drilling on ABS; values (up to about 6 MPa) read from the summary in Goryl et al. (2026), Polymers 18:442, doi:10.3390/polym18040442. 0.3 makes a cold-substrate solid ABS layer give about 6 MPa.",
+    "legacy": "Old project material database, attributed to Bambu Lab data sheets.",
+    "estimate": "Engineering estimate, not measured."
+  },
+  "common": {
+    "weld_ref_c": [230.0, "rpj_fit"],
+    "weld_time_s": [0.046, "rpj_fit"],
+    "wlf_c1": [17.44, "wlf"],
+    "wlf_c2": [51.6, "wlf"],
+    "h_natural": [30.0, "costa2021"],
+    "h_fan": [70.0, "estimate"],
+    "h_contact": [200.0, "costa2021"],
+    "ambient_c": [30.0, "estimate"],
+    "bed_decay_mm": [10.0, "estimate"],
+    "relax": [0.3, "casavola2017"],
+    "gradient_share": [0.5, "estimate"],
+    "nu": [0.35, "estimate"]
+  },
+  "coupon_common": {
+    "bed_c": [70.0, "bambu_basic"],
+    "chamber_c": [0.0, "estimate"],
+    "fan_pct": [30.0, "legacy"],
+    "layer_height_mm": [0.2, "estimate"],
+    "line_width_mm": [0.42, "estimate"],
+    "layer_time_s": [20.0, "estimate"]
+  },
+  "materials": {
+    "PETG Basic": {
+      "tg_c": [68.0, "bambu_basic"], "density": [1.25, "bambu_basic"], "cp": [1800.0, "eastman"], "k": [0.21, "eastman"],
+      "cte": [5.1e-5, "eastman"], "full_healing": [1.23, "bambu_basic"], "g_ic": [1300.0, "azcaray2026"], "coupon_nozzle_c": [255.0, "bambu_basic"]
+    },
+    "PETG HF": {
+      "tg_c": [66.0, "bambu_hf"], "density": [1.28, "bambu_hf"], "cp": [1800.0, "eastman"], "k": [0.21, "eastman"],
+      "cte": [5.1e-5, "eastman"], "full_healing": [1.48, "bambu_hf"], "g_ic": [1300.0, "azcaray2026"], "coupon_nozzle_c": [255.0, "bambu_hf"]
+    },
+    "PETG-CF": {
+      "tg_c": [70.0, "estimate"], "density": [1.25, "legacy"], "cp": [1700.0, "estimate"], "k": [0.25, "estimate"],
+      "cte": [3.5e-5, "estimate"], "full_healing": [1.21, "legacy"], "g_ic": [900.0, "estimate"], "coupon_nozzle_c": [255.0, "legacy"]
+    },
+    "PLA": {
+      "tg_c": [60.0, "bambu_pla"], "density": [1.24, "bambu_pla"], "cp": [1800.0, "estimate"], "k": [0.18, "estimate"],
+      "cte": [7.0e-5, "estimate"], "full_healing": [1.2, "estimate"], "g_ic": [1100.0, "estimate"], "coupon_nozzle_c": [220.0, "estimate"],
+      "coupon_fan_pct": [100.0, "estimate"], "coupon_bed_c": [55.0, "estimate"]
+    },
+    "ABS": {
+      "tg_c": [100.0, "estimate"], "density": [1.05, "estimate"], "cp": [1900.0, "estimate"], "k": [0.18, "estimate"],
+      "cte": [9.0e-5, "estimate"], "full_healing": [1.3, "estimate"], "g_ic": [1300.0, "estimate"], "coupon_nozzle_c": [260.0, "estimate"],
+      "coupon_bed_c": [90.0, "estimate"]
+    },
+    "ASA": {
+      "tg_c": [100.0, "estimate"], "density": [1.07, "estimate"], "cp": [1900.0, "estimate"], "k": [0.18, "estimate"],
+      "cte": [9.0e-5, "estimate"], "full_healing": [1.3, "estimate"], "g_ic": [1300.0, "estimate"], "coupon_nozzle_c": [260.0, "estimate"],
+      "coupon_bed_c": [90.0, "estimate"]
+    }
+  },
+  "filament_ids": {"GFG00": "PETG Basic", "GFG02": "PETG HF", "GFG50": "PETG-CF"},
+  "types": {"PETG": "PETG Basic"}
+}

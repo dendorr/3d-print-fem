@@ -98,7 +98,7 @@ class GeometryTests(unittest.TestCase):
             field = data["field"]
             self.assertEqual(field["spacing"], [2., 2., 10. / nz])
             cells = np.asarray(field["cells"])
-            self.assertEqual(cells.shape, (3 * 4 * nz, 10))
+            self.assertEqual(cells.shape, (3 * 4 * nz, 14))
             self.assertEqual(cells[:, 3].min(), result["safety_factor"])
             center = field["origin"] + (cells[cells[:, 3].argmin(), :3] + .5) * field["spacing"]
             np.testing.assert_allclose(center, result["critical_point_mm"])

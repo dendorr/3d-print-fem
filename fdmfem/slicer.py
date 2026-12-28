@@ -26,6 +26,7 @@ class PrintSettings:
     top_shell_thickness: float = 0.0
     bottom_shell_thickness: float = 0.0
     build_direction: tuple = (0., 0., 1.)
+    fan_max_speed: float | None = None  # used on short layers
 
     def __post_init__(self):
         counts = self.wall_loops, self.top_shell_layers, self.bottom_shell_layers
@@ -37,7 +38,8 @@ class PrintSettings:
                       self.nozzle_temperature):
             if not math.isfinite(value) or value <= 0:
                 raise ValueError("Layer height, line widths and nozzle temperature must be positive")
-        if not 0 <= self.fan_speed <= 100 or not math.isfinite(self.infill_direction):
+        fans = [f for f in (self.fan_speed, self.fan_max_speed) if f is not None]
+        if any(not 0 <= f <= 100 for f in fans) or not math.isfinite(self.infill_direction):
             raise ValueError("Invalid fan speed or infill direction")
         if any(not math.isfinite(t) or t < 0 for t in (self.top_shell_thickness, self.bottom_shell_thickness)):
             raise ValueError("Shell thickness must be finite and nonnegative")
@@ -73,7 +75,9 @@ class PrintSettings:
             outer_wall_line_width=width("outer_wall_line_width"),
             inner_wall_line_width=width("inner_wall_line_width"),
             nozzle_temperature=number("nozzle_temperature"),
-            fan_speed=(number("fan_min_speed") + number("fan_max_speed")) / 2,
+            # Minimum, not the min/max mean: long layers run at fan_min, and large parts are all long layers.
+            fan_speed=number("fan_min_speed"),
+            fan_max_speed=max(number("fan_min_speed"), number("fan_max_speed")),
             infill_direction=number("infill_direction"),
             top_shell_thickness=float(config.get("top_shell_thickness", 0)),
             bottom_shell_thickness=float(config.get("bottom_shell_thickness", 0)),
@@ -102,6 +106,8 @@ class SlicedModel:
     source: str = "synthetic"
     support_mm3: float = 0.0
     height_mm: float = 0.0
+    bond: np.ndarray | None = None          # interlayer strength factor, None = 1
+    residual_mpa: np.ndarray | None = None  # interlayer residual tension, None = 0
 
 
 def _overhangs(m: np.ndarray, h: float, dz: float) -> np.ndarray:

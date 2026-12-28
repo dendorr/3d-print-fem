@@ -16,3 +16,7 @@
 !/fdmfem/web/style.css
 !/fdmfem/web/app.js
 !/fdmfem/web/viewer.js
+!/fdmfem/thermal.json
+!/fdmfem/web/scene/
+/fdmfem/web/scene/*
+!/fdmfem/web/scene/*.js
