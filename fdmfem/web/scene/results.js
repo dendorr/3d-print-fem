@@ -238,7 +238,7 @@ function chart(o) {
 export function renderImprove(el, {S, busy, reason, actions}) {
   const o = S.optimize
   const nodes = [
-    h("p", {class: "note"}, `Looks for the lightest print settings that reach safety ${S.target}. Every try is a full analysis, so it can take several minutes. You can cancel.`),
+    h("p", {class: "note"}, `Looks for the lightest print settings that reach safety ${S.target}. Every try is a full analysis, so it can take 10 minutes or more. You can cancel.`),
     h("div", {class: "buttons"}, button("Find better settings", actions.optimize, {class: "primary big", disabled: !!reason || busy})),
     reason && h("p", {class: "note"}, reason),
   ]

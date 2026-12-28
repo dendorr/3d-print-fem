@@ -31,7 +31,7 @@ layer times and fan are estimated, support material is not sliced and there are 
 3. Say what holds the part: a clamped face, screws in detected holes, or resting on a table.
 4. Add load cases: a force on a face, a force on a hole, or a torque. Optionally a number of load cycles.
 5. **Analyze** gives the result. **Compare** runs several setting changes. **Improve** searches for the lightest
-   settings that reach your target (several minutes) and returns Bambu Studio process and filament presets.
+   settings that reach your target (10 minutes or more) and returns Bambu Studio process and filament presets.
 
 You can attach your own sliced `.gcode.3mf` (same orientation). It is used when the settings match it.
 

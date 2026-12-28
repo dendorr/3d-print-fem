@@ -280,8 +280,10 @@ class GcodePrint:
         self._mesh = mesh
         return self
 
-    def sliced_model(self, vm, settings, material) -> SlicedModel:
-        """Wall, solid and sparse shares of every cell of vm, measured from the extruded roads."""
+    def sliced_model(self, vm, settings, material, misfit=0.05) -> SlicedModel:
+        """Wall, solid and sparse shares of every cell of vm, measured from the extruded roads.
+
+        misfit: share of the road volume that may lie clear of the cells before the print is refused."""
         if self._mesh is None:
             raise ValueError("Call align(triangles) before sliced_model")
         mask, spacing = vm.mask, np.asarray(vm.spacing, float)
@@ -340,7 +342,7 @@ class GcodePrint:
                                 ("sparse", role == SPARSE, value), ("c2", wall, value * np.cos(2 * angle)),
                                 ("s2", wall, value * np.sin(2 * angle))):
                             total[name] += np.bincount(cell[keep], weights=weight[keep], minlength=size)
-        if stray > 0.05 * self._volume[selected].sum():
+        if stray > misfit * self._volume[selected].sum():
             raise ValueError("The G-code does not match this part and orientation.")
 
         walls, shells, sparse = (total[name][flat] for name in ("wall", "shell", "sparse"))

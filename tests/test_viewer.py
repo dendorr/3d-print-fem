@@ -13,6 +13,12 @@ const {color, setMode} = await load("colors")
 const {prepare, voxelFaces} = await load("mesh")
 const {bead, decode} = await load("toolpaths")
 const {Field, NONE} = await load("field")
+const {apiCase, uiCase} = await load("plain")
+
+// a case from the server survives the trip through the form
+const asked = {name: "a", cycles: 500, R: -1, loads: [{type: "hole", hole: 1, force_n: [30, 0, 40]},
+  {type: "torque", face: "X+", moment_nm: 2, axis: [0, 0, 1]}]}
+assert.deepEqual(apiCase(uiCase(asked)), asked)
 
 // legend: the old one-argument call means severity, so the safety factor runs the other way
 setMode("safety")

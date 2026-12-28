@@ -102,7 +102,7 @@ def check_request(request, *, solving=True):
     _object(request, "request", ("model", "printer", "filament", "process"),
             ("target", "custom", "material_file", "gcode", "build_direction", "supports", "cases", "settings",
              "quality", "voxel_mm"))
-    req = {"target": 1.5, "custom": None, "material_file": None, "gcode": None, "build_direction": [0, 0, 1],
+    req = {"target": 2.0, "custom": None, "material_file": None, "gcode": None, "build_direction": [0, 0, 1],
            "supports": [], "cases": [], "settings": {}, "quality": "standard", "voxel_mm": None} | request
     for key in ("printer", "filament", "process"):
         _require(isinstance(req[key], str) and req[key], f"Choose a {key}.")
@@ -407,7 +407,9 @@ class Design:
             sm = slice_model(vm, settings, self.material)
             sm.rho_inf = np.full(len(sm.idx), settings.sparse_infill_density)
         else:
-            sm = (_window(printed, vm) if window else printed).sliced_model(vm, settings, self.material)
+            # The whole part has already matched; in a small box the skin alone is a larger share.
+            sm = (_window(printed, vm).sliced_model(vm, settings, self.material, misfit=0.15) if window
+                  else printed.sliced_model(vm, settings, self.material))
         # No roads there (gaps in solid cells, 0 % infill): the solver would judge it as 5 % infill. Under its
         # 2 % sliver threshold it keeps a trace of stiffness and cannot be the thing that breaks.
         sm.f_inf = np.where(sm.rho_inf < 0.025, np.minimum(sm.f_inf, 0.01), sm.f_inf)
