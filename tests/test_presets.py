@@ -46,8 +46,8 @@ class PresetTest(unittest.TestCase):
     def test_preset_headers(self):
         process = json.loads(process_json(CONFIG, {"wall_loops": "4"}, version="02.08.00.06"))
         self.assertEqual(process, {
-            "from": "User", "inherits": PROCESS, "is_custom_defined": "0", "name": f"{PROCESS} - REA FEM",
-            "print_settings_id": f"{PROCESS} - REA FEM", "version": "2.8.0.6", "wall_loops": "4"})
+            "from": "User", "inherits": PROCESS, "is_custom_defined": "0", "name": f"{PROCESS} - 3D Print FEM",
+            "print_settings_id": f"{PROCESS} - 3D Print FEM", "version": "2.8.0.6", "wall_loops": "4"})
         filament = json.loads(filament_json(CONFIG, {"nozzle_temperature": ["260"] * 3}, "Hot"))
         self.assertEqual((filament["inherits"], filament["filament_settings_id"]), (FILAMENT, ["Hot"]))
 

@@ -1,4 +1,4 @@
-# REA FEM
+# 3D Print FEM
 
 Estimates where an FDM printed part breaks, at what load, and which print settings make it stronger. It slices the
 part with your local Bambu Studio, computes how warm each layer was when the next one went on, and runs a finite
@@ -18,7 +18,7 @@ python -m venv .venv
 ```
 
 The app opens in your browser and serves only your computer. Keep the terminal open; Ctrl+C stops it.
-`run.bat` selects the printer named in the `REA_PRINTER` variable or in `.venv\printer.txt`.
+`run.bat` selects the printer named in the `FEM_PRINTER` variable or in `.venv\printer.txt`.
 
 Without Bambu Studio's slicer (profiles are still needed, see `--profiles`) walls, skins and infill are approximated,
 layer times and fan are estimated, support material is not sliced and there are no toolpaths. The result says so.
@@ -109,3 +109,7 @@ python -m unittest discover -s tests
 ```
 
 Tests that need Bambu Studio are skipped without it.
+
+## License
+
+[MIT](LICENSE). Not affiliated with Bambu Lab.

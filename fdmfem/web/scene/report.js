@@ -5,7 +5,7 @@ import * as P from "./plain.js"
 export function saveReport(S, stale) {
   const run = S.analysis
   const {model, custom, ...request} = run.body
-  download("rea-fem-report.json", JSON.stringify({
+  download("3d-print-fem-report.json", JSON.stringify({
     saved: new Date().toISOString(), bambu_profiles: S.version, part: S.part.name, size_mm: S.part.size, out_of_date: stale,
     measured_material_data: custom ? S.customName : null, own_gcode: S.gcodeName, request,
     result: run.result, thermal: run.thermal, slicing: run.slicing, settings: run.settings, warnings: run.warnings, info: run.info,

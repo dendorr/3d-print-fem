@@ -1,4 +1,4 @@
-/* REA FEM: a measuring instrument. One accent, status colours only for status, numbers in tabular figures. */
+/* 3D Print FEM: a measuring instrument. One accent, status colours only for status, numbers in tabular figures. */
 :root {
   color-scheme: light dark;
   --bg: #e9ebef; --panel: #ffffff; --sunk: #f4f5f8; --ink: #14171c; --ink-2: #454e5e; --ink-3: #5f6878;

@@ -47,7 +47,7 @@ def changes(base, best, config):
 
 def _preset(id_key, config, values, name, version):
     parent = _first(config[id_key])
-    name = name or f"{parent} - REA FEM"
+    name = name or f"{parent} - 3D Print FEM"
     return json.dumps({
         "from": "User", "inherits": parent, "is_custom_defined": "0", "name": name,
         id_key: [name] if id_key == "filament_settings_id" else name,

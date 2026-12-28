@@ -299,7 +299,7 @@ class Handler(BaseHTTPRequestHandler):
             result = srv.toolpaths(query["study"][0])
         elif route == "/api/catalog":
             result = dict(printers=srv.catalog.printers(), version=srv.catalog.version,
-                          preferred=os.getenv("REA_PRINTER"))
+                          preferred=os.getenv("FEM_PRINTER"))
         elif route == "/api/profiles":
             result = _profiles(srv.catalog, query["printer"][0])
         elif route == "/api/demo":
@@ -356,7 +356,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def launch(catalog):
-    with TemporaryDirectory(prefix="rea-fem-") as directory, Studio(catalog, directory) as server:
+    with TemporaryDirectory(prefix="3d-print-fem-") as directory, Studio(catalog, directory) as server:
         print(f"Open {server.url} in a browser. Press Ctrl+C to stop.", flush=True)
         webbrowser.open(server.url)
         try:

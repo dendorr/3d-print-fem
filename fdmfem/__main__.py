@@ -35,7 +35,7 @@ def main():
             def progress(text, fraction):
                 print(f"{fraction:4.0%}  {text}", file=sys.stderr, flush=True)
 
-            with TemporaryDirectory(prefix="rea-fem-") as directory:
+            with TemporaryDirectory(prefix="3d-print-fem-") as directory:
                 output = calculate(catalog, case, workdir=directory, progress=progress)
             # The cell field and the viewer id only mean something in the app.
             output.pop("field", None)

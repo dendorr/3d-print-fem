@@ -36,7 +36,7 @@ async function api(path, body) {
     : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}
   let response
   try { response = await fetch("api/" + path, init) }
-  catch { throw Error("The app does not answer. Check that REA FEM is still running, then try again.") }
+  catch { throw Error("The app does not answer. Check that 3D Print FEM is still running, then try again.") }
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw Error(data.error || `The request failed (${response.status}).`)
   return data
@@ -678,7 +678,7 @@ const actions = {
     viewer.theme(dark)
     printReport(S, picture, stale())
   },
-  preset: key => download(`rea-fem-${key}-preset.json`, S.optimize.presets[key]),
+  preset: key => download(`3d-print-fem-${key}-preset.json`, S.optimize.presets[key]),
 }
 
 let tab = "result"
