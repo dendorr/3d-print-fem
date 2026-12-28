@@ -5,10 +5,14 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from fdmfem import solver
 from fdmfem.failure import tsai_wu
+from fdmfem.fasteners import Screw, Support
+from fdmfem.holes import Hole
 from fdmfem.geometry import VoxelModel
 from fdmfem.materials import Material
 from fdmfem.solver import converged, solve
+from tests.test_submodel import END, HOLED, MAT, SCREWED, SET, holed, screwed, sliced
 
 
 class SolverTests(unittest.TestCase):
@@ -128,6 +132,68 @@ class SolverTests(unittest.TestCase):
         limits = np.arange(10., 19.)
         stress = np.vstack((-np.eye(6)[:3], np.eye(6)[3:]))
         np.testing.assert_allclose(tsai_wu(stress, limits)[0], [11, 13, 15, 16, 17, 18])
+
+
+class StudyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sm = sliced(screwed, SCREWED, 2.)
+        cls.base = solver.Supports(boxes=([[0, 0, 0], [0, 20, 4]],))
+
+    def run_cases(self, *cases, **extra):
+        return solver.study(self.sm, SET, MAT, self.base, list(cases), **extra)
+
+    def up(self, name="up", force=10, **extra):
+        return solver.Case(name, [solver.FaceLoad(END, (0, 0, force))], **extra)
+
+    def test_clamped_holed_plate_solves_at_1mm(self):
+        # pyamg's block Gauss-Seidel made CG diverge on exactly this matrix.
+        out = solver.study(sliced(screwed, SCREWED, 1.), SET, MAT, self.base, [self.up()])
+        self.assertGreater(out.cases[0].safety_factor, 1)
+
+    def test_case_order_and_warm_start_change_nothing(self):
+        a = self.run_cases(self.up(), self.up("half", 5))
+        b = self.run_cases(self.up("half", 5), self.up(), warm=a.warm)
+        self.assertAlmostEqual(a.cases[0].safety_factor, b.cases[1].safety_factor, places=4)
+        self.assertAlmostEqual(a.cases[1].safety_factor, 2 * a.cases[0].safety_factor, places=4)
+        self.assertEqual((a.governing, b.governing), (0, 1))
+
+    def test_contact_guessed_from_a_coarser_mesh_changes_nothing(self):
+        held = solver.Supports(screws=(Screw(Hole((12, 10, 2), (0, 0, 1), 2.25, 4., 0, True), 8),),
+                               table=Support((0, 0, 1)))
+        coarse = solver.study(self.sm, SET, MAT, held, [self.up()])
+        fine = sliced(screwed, SCREWED, 4 / 3)
+        cold = solver.study(fine, SET, MAT, held, [self.up()]).cases[0]
+        warm = solver.study(fine, SET, MAT, held, [self.up()], warm=coarse.warm).cases[0]
+        self.assertAlmostEqual(cold.safety_factor / warm.safety_factor, 1, places=3)
+        self.assertAlmostEqual(cold.displacement_mm / warm.displacement_mm, 1, places=4)
+
+    def test_fully_reversed_fatigue_is_shorter_than_pulsating(self):
+        a, b = self.run_cases(self.up("pulse", cycles=1e5), self.up("reverse", cycles=1e5, R=-1.)).cases
+        self.assertLess(b.cycles_to_failure, a.cycles_to_failure)
+        self.assertLess(b.fatigue_scale, a.fatigue_scale)
+        self.assertLessEqual(b.safety_factor, a.safety_factor * (1 + 1e-6))
+
+    def test_bearing_and_torque_scale_with_the_load(self):
+        hole = Hole((12, 10, 2), (0, 0, 1), 2.25, 4., 0, True)
+        support = solver.Supports(boxes=([[60, 0, 0], [60, 20, 4]],))
+        for make in (lambda k: solver.HoleLoad(hole, (-20 * k, 0, 0)),
+                     lambda k: solver.TorqueLoad([[0, 0, 0], [0, 20, 4]], 500 * k, (1, 0, 0))):
+            a, b = solver.study(self.sm, SET, MAT, support,
+                                [solver.Case("1", [make(1)]), solver.Case("2", [make(2)])]).cases
+            self.assertAlmostEqual(a.safety_factor / b.safety_factor, 2, places=4)
+
+    def test_loaded_face_on_sparse_infill_is_a_warning_not_the_weak_point(self):
+        sm = sliced(holed, HOLED, 1.)
+        out = solver.study(sm, SET, MAT, solver.Supports(boxes=([[0, 0, 0], [0, 24, 4]],)),
+                           [solver.Case("pull", [solver.FaceLoad([[40, 0, 0], [40, 24, 4]], (500, 0, 0))])])
+        self.assertLess(out.cases[0].critical_point_mm[0], 40 - solver.PATCH_MM[0])
+
+    def test_residual_above_weld_strength_is_explained(self):
+        sm = sliced(screwed, SCREWED, 2.)
+        sm.residual_mpa = np.full(len(sm.idx), 60.)
+        out = solver.study(sm, SET, MAT, self.base, [self.up()])
+        self.assertTrue(any("Residual print stress" in w for w in out.warnings), out.warnings)
 
 
 if __name__ == "__main__":

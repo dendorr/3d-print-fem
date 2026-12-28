@@ -1,8 +1,12 @@
 """3D Tsai-Wu in bead axes: load multiplier, failure mode, crack plane, critical-distance average."""
 
+from types import SimpleNamespace
+
 import numpy as np
 from scipy import ndimage
 from scipy.special import erf
+
+from .fem import NODE_OFFS
 
 MODES = {
     0: "road break",
@@ -88,6 +92,18 @@ def average(vm, idx, values, length_mm, valid=None):
         weight = ndimage.correlate1d(weight, w, axis, mode="constant")
     total, weight = total[cells], weight[cells]
     return np.where(weight > 1e-6, total / np.maximum(weight, 1e-6), values)
+
+
+def corner_average(vm, idx, values, length_mm, valid):
+    """average() of corner values (8,n), corners in NODE_OFFS order, on a grid of half cells: cell maxima (n,).
+
+    Each half cell takes the value at its outer corner, so a bending peak at the surface is kept and the
+    result barely depends on the cell size (it errs on the safe side on coarse cells).
+    """
+    half = SimpleNamespace(mask=np.zeros(np.multiply(vm.mask.shape, 2), bool), spacing=vm.spacing / 2)
+    sub = (2 * idx[None] + NODE_OFFS[:, None]).reshape(-1, 3)
+    out = average(half, sub, values.ravel(), length_mm, np.tile(valid, 8))
+    return out.reshape(8, -1).max(axis=0)
 
 
 def principal_stress(voigt):

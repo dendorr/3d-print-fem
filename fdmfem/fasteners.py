@@ -1,6 +1,7 @@
 """Screws through holes plus a support plane -> node constraints. Inputs in CAD coordinates (mm).
 
-A screw is a rigid shank touching the bore and a head pushing on its seat. No preload, no friction.
+A screw is a shank touching the bore and a head pushing on its seat. No preload, no friction. The shank sits
+in a clearance hole, so it only locates the part sideways, at one depth: it cannot resist the part tilting.
 """
 from dataclasses import dataclass
 
@@ -96,6 +97,11 @@ def build(fem, vm, screws=(), support: Support | None = None) -> Fixture:
 
         nodes = take(hole_faces(fem, vm, f, base, axis, hole.radius, -0.25 * h, clamp + 0.5 * h))
         if len(nodes):
+            # One ring of bore nodes at mid clamp: holding the whole bore would make the screw a moment joint.
+            depth = (fem.node_xyz[nodes] @ vm.R - base) @ axis
+            off = np.abs(depth - clamp / 2)
+            nodes = nodes[np.abs(depth - depth[off.argmin()]) < 0.25 * h] if aligned else nodes[off <= max(
+                0.5 * h, off.min())]
             p = fem.node_xyz[nodes] @ vm.R - base
             radial = p - np.outer(p @ axis, axis)
             radial /= np.maximum(np.linalg.norm(radial, axis=1, keepdims=True), 1e-9)

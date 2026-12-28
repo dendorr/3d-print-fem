@@ -1,10 +1,15 @@
 # REA FEM
 
-Compare print settings for one FDM part under a static load. The app reads local Bambu Studio profiles and runs a voxel finite element model. All processing is local.
+Estimates where an FDM printed part breaks, at what load, and which print settings make it stronger. It slices the
+part with your local Bambu Studio, computes how warm each layer was when the next one went on, and runs a finite
+element model of the printed walls, skins and infill. Everything runs on your computer. Nothing is sent to a printer.
 
-## Run on Windows
+**The numbers are estimates.** Against published tests the predictions were 0.5 to 1.5 times the measured break
+load. Keep a safety factor of 2 to 3 and break a test print before you rely on a part.
 
-Install Python 3.11 or later and Bambu Studio. Open a terminal in this directory.
+## Run
+
+Install Python 3.11 or later and Bambu Studio. In this folder:
 
 ```powershell
 python -m venv .venv
@@ -12,27 +17,25 @@ python -m venv .venv
 .\run.bat
 ```
 
-The launcher starts a loopback server and opens the 3D workspace in your browser. Keep the terminal open while you work. Stop the server with Ctrl+C. The last eight uploaded models are held in a temporary directory until normal shutdown. The upload limit is 64 MiB per file. Set REA_PRINTER to an exact machine profile name or put that name in .venv/printer.txt when using run.bat.
+The app opens in your browser and serves only your computer. Keep the terminal open; Ctrl+C stops it.
+`run.bat` selects the printer named in the `REA_PRINTER` variable or in `.venv\printer.txt`.
 
-The example is a synthetic perforated bracket. The app solves it with an available material record when possible. Its loads and restraints are cleared when you open your own part.
+Without Bambu Studio's slicer (profiles are still needed, see `--profiles`) walls, skins and infill are approximated,
+layer times and fan are estimated, support material is not sliced and there are no toolpaths. The result says so.
 
-Open a closed STL in millimeters, a 3MF with one printable solid, or a STEP file (.step or .stp) with one closed solid. STEP import uses the local SolidCraft CLI to tessellate the solid in millimeters. Install SolidCraft in its default Windows location or put `solidcraft-cli` on PATH. Orient the part for printing before export. The build axis is +Z. A 3MF uses its placed geometry. Export a plain mesh without modifiers, overlapping components, negative volumes or supports. Embedded print settings are ignored.
+## Use
 
-1. Choose a printer with nozzle diameter, a compatible filament and a process.
-2. Select the fixed and loaded faces. X- selects only exposed voxel faces on the minimum X plane. A curved end may touch the plane at just one cell. Use explicit regions in a JSON case when that selection is inappropriate.
-3. Enter the total force in newtons as three comma-separated components. For example, `0,0,-20` applies 20 N downward, spread uniformly over the selected faces. Fixed nodes are clamped in all directions.
-4. Set the required safety factor and voxel size. The extra wall counts and fill percentages are editable search values. Leave both blank to run the selected profile alone.
-5. Choose **Compare settings**. The report identifies the lowest estimated part mass among trials meeting the target. An empty recommendation means no trial qualified. Apply the reported wall count, fill percentage and pattern to the named process in Studio, then inspect the sliced part. The app never sends commands to a printer.
+1. Open a closed STL or 3MF with one solid, in millimetres, or a STEP file (needs the SolidCraft CLI).
+   "Example part" loads a built-in lug with two screws and a pin hole.
+2. Choose printer, filament and process, which side faces up, and any settings you want to change.
+3. Say what holds the part: a clamped face, screws in detected holes, or resting on a table.
+4. Add load cases: a force on a face, a force on a hole, or a torque. Optionally a number of load cycles.
+5. **Analyze** gives the result. **Compare** runs several setting changes. **Improve** searches for the lightest
+   settings that reach your target (several minutes) and returns Bambu Studio process and filament presets.
 
-## Inspect the solution
+You can attach your own sliced `.gcode.3mf` (same orientation). It is used when the settings match it.
 
-Drag to orbit, shift-drag to pan and scroll to zoom. Double click to fit. With keyboard focus on the canvas, use the arrows, +, - and Home. Click an element to inspect its center values. On an outer plane the probe can assign that entire plane as the fixed or loaded region.
-
-The field selector switches between geometry, von Mises stress, displacement magnitude, safety factor, signed Z normal stress and shear magnitude on Z planes. Stresses are effective cell averages in MPa. The safety factor uses the weakest local phase. Red denotes low safety or the high end of the selected stress scale. A greater-than-or-equal sign marks saturation of the safety color scale. The values in the probe remain uncapped. The mesh control outlines element faces. The shape control amplifies interpolated center displacements by the factor shown in the footer.
-
-Drag the Z slider to reveal internal cells. **Critical section** exposes the cell with the lowest safety factor. With **Resolve nominal print layers** enabled, run the analysis again to use the selected process layer height in Z. XY resolution remains adjustable. Solid skin directions alternate by layer. The preview before solving uses cubic cells. The model assumes perfect bonding at a constant nominal pitch. It does not reconstruct the first layer, adaptive heights or toolpaths. Z shear is a stress estimate, not a crack or delamination prediction.
-
-Use **Compare settings** to solve all requested candidates and **View** to calculate the field for a specific row. Save the JSON report for that view. It contains the chosen inputs, field columns, grid origin and spacing. Cell indices start at zero and the probe displays one-based section numbers.
+More infill is not automatically better: dense infill and long cold layers can raise the risk of layers splitting.
 
 ## Command line
 
@@ -40,39 +43,69 @@ Use **Compare settings** to solve all requested candidates and **View** to calcu
 python -m fdmfem --list
 python -m fdmfem --list "Bambu Lab H2S 0.4 nozzle"
 python -m fdmfem case.json
-python -m unittest discover -s tests
 ```
 
-Use `--profiles PATH` to select a directory containing BBL.json and the BBL profile tree. By default the app looks for the local system catalog before the bundled [Bambu Studio profiles](https://github.com/bambulab/BambuStudio/tree/master/resources/profiles). It resolves inherited settings and filters explicit compatibility lists. Profiles requiring Studio expressions are excluded. Multi-extruder fit uses the common build area. This is a size check and does not plan bed placement or tool clearance.
-
-Example case for a synthetic cantilever, with paths relative to the case file
+`case.json` is the request the app sends. `model` (and optional `gcode`, `material_file`) are paths relative to it.
 
 ```json
 {
-  "model": "beam.stl",
+  "model": "bracket.stl",
   "printer": "Bambu Lab H2S 0.4 nozzle",
   "filament": "Bambu PETG Basic @BBL H2S",
   "process": "0.20mm Standard @BBL H2S",
-  "fixed": "X-",
-  "loaded": "X+",
-  "force_n": [0, 0, -12],
-  "target": 1.5,
-  "voxel_mm": 1,
-  "walls": [3, 5],
-  "infill_pct": [30, 60]
+  "target": 2,
+  "build_direction": [0, 0, 1],
+  "supports": [{"type": "face", "face": "X-"}],
+  "cases": [{"name": "Pull down", "cycles": null, "R": 0,
+             "loads": [{"type": "face", "face": "X+", "force_n": [0, 0, -25]}]}],
+  "settings": {"wall_loops": 3, "sparse_infill_density": 0.25},
+  "quality": "standard"
 }
 ```
 
-Add `"layer_resolved": true` to enable nominal layer spacing. Either surface can instead be an axis-aligned box such as `[[0,0,0],[1,10,6]]` in mm. Boxes select exposed face centers inclusively. Fixed and loaded regions must have disjoint nodes. The solver requires a single connected mesh and limits the solve to 100,000 solid cells.
+- Faces are `X-`, `X+`, `Y-`, `Y+`, `Z-`, `Z+` or a box `[[x,y,z],[x,y,z]]`.
+- Supports: `face`, `box`, `screw` (`hole` number), `table` (`face`, `bonded`).
+- Loads: `face` and `hole` take `force_n` (total newtons); `torque` takes `face`, `moment_nm`, `axis`.
+- `quality` is `draft`, `standard` or `fine`; `voxel_mm` sets the cell size instead.
+- Add `"variants": [{"wall_loops": 4}, {"sparse_infill_density": 0.4}]` to compare.
 
-## Mechanical data
+## Reading the result
 
-Printer presets supply processing parameters and density. [mechanics.json](fdmfem/mechanics.json) contains unverified estimates for three PETG products, bead conversion factors and infill power laws. Match by filament ID. Missing data stops analysis. To use measured values, select a local JSON file or set `"material_file": "measurements.json"`. Use an object keyed by the exact ID displayed in the missing-data message. Each record requires `name`, `source`, `E_xy`, `E_z`, `sigma_xy` and `sigma_z`. The last four fields are tensile moduli and strengths of printed coupons in MPa. Optional bead fields override the estimates in the database. Only use materials for which a linear orthotropic model is appropriate.
+| Field | Meaning |
+|---|---|
+| `safety_factor` | Break load divided by your load, lowest of the two mesh sizes |
+| `safety_range`, `spread_pct`, `reliable` | How much the two mesh sizes agree |
+| `interlayer_safety_factor` | The same for splitting between layers only |
+| `mode`, `phase`, `critical_point_mm`, `crack_normal` | What breaks, in which material, where (your model's coordinates) |
+| `cases[].break_load`, `cycles_to_failure` | Per load case |
+| `thermal.bond_min` | Weakest layer weld, 1 = like the data sheet |
+| `thermal.risk` | Risk of layers splitting as the part cools |
+| `mass_g`, `support_g`, `print_time_s` | From the slicer when available |
+| `warnings` | Read them |
 
-## Interpretation
+## Material data and calibration
 
-The model estimates wall and skin fractions, homogenizes infill and solves linear elasticity with eight-node hexahedra. The safety factor is the lowest Tsai-Wu load multiplier at sampled cell centers. Displacement is the maximum nodal magnitude. The report includes the critical cell, selected regions, inputs and trials. Mass excludes support material.
+[mechanics.json](fdmfem/mechanics.json) holds data sheet values and estimates, matched by filament ID. To measure your
+own filament, print the test bars and load the resulting `material.json` in the app or as `material_file`:
 
-The search keeps orientation, layer height, cooling and temperatures fixed. A 100% trial uses a rectilinear pattern and the same homogenization law as other rectilinear densities. Dense infill estimates are uncalibrated. Thermal history, seam defects, contact, fastener preload, impacts and fatigue are outside this model. No G-code is simulated.
+```powershell
+python -m fdmfem.coupons export DIR
+python -m fdmfem.coupons fit DIR\results.json
+```
 
-Repeat with smaller voxels and check that thin features remain present, the selected surfaces are appropriate and the ranking is stable. Peak stress at a clamp can be mesh dependent. Validate with physical tests before relying on the result for a load-bearing part.
+## Limits
+
+- Linear elasticity on voxels up to first failure. No plasticity, creep, impact, buckling or large deflection.
+- Screws have no preload or friction. Perfectly clamped faces are stiffer than real ones.
+- Thin sections (under 3 cells) and sharp corners make the result depend on the cell size.
+- Infill is averaged, not modelled line by line. Below 5% it is computed as 5%.
+- Temperature, humidity in service and defects such as seams or under-extrusion are not measured.
+- Uploads are limited to 64 MiB; one calculation runs at a time.
+
+## Tests
+
+```powershell
+python -m unittest discover -s tests
+```
+
+Tests that need Bambu Studio are skipped without it.

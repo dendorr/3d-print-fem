@@ -64,6 +64,7 @@ def _triangles(triangles):
 
 
 class Studio(ThreadingHTTPServer):
+    request_queue_size = 64  # the default of 5 refuses some of the modules a browser loads at once
     daemon_threads = False
 
     def __init__(self, catalog, directory):

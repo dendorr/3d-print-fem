@@ -53,6 +53,14 @@ export const apiCase = c => ({
   name: c.name, cycles: c.repeat ? c.cycles : null, R: c.repeat && c.reversed ? -1 : 0, loads: c.loads.map(apiLoad),
 })
 
+// The other way round, for a case that comes from the server.
+export const uiCase = c => ({
+  name: c.name, repeat: !!c.cycles, cycles: c.cycles || 10000, reversed: c.R < 0,
+  loads: c.loads.map(({force_n, moment_nm, axis, ...load}) => force_n
+    ? {...load, amount: +Math.hypot(...force_n).toFixed(1), unit: "N", dir: unit(force_n)}
+    : {...load, amount: moment_nm, unit: "Nm", dir: axis}),
+})
+
 export const totalForce = c => c.loads.reduce((s, l) => s + (l.type === "torque" ? 0 : newtons(l.amount || 0, l.unit)), 0)
 
 // Why the analysis cannot start yet, or null.

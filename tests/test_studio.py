@@ -4,13 +4,16 @@ import json
 from pathlib import Path
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fdmfem import analysis, bambu_cli
 from fdmfem.demo import demo_stl
 from fdmfem.studio import Studio
+from test_analysis import CATALOG, block, request as case_request
 
 
 class StudioTests(unittest.TestCase):
@@ -28,7 +31,7 @@ class StudioTests(unittest.TestCase):
             data = json.dumps(data)
         if data is not None:
             headers.setdefault("Origin", self.server.url)
-        conn = HTTPConnection(*self.server.server_address, timeout=5)
+        conn = HTTPConnection(*self.server.server_address, timeout=60)
         try:
             conn.request("GET" if data is None else "POST", route, data, headers)
             response = conn.getresponse()
@@ -83,6 +86,53 @@ class StudioTests(unittest.TestCase):
     def test_progress_and_cancel_when_idle(self):
         self.assertFalse(self.request("/api/progress")["busy"])
         self.assertFalse(self.request("/api/cancel", {})["cancelled"])
+
+class StudyOverHttpTests(unittest.TestCase):
+    request = StudioTests.request
+
+    @unittest.skipIf(CATALOG is None, "no Bambu profiles")
+    def test_slice_analyze_view_and_cancel(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.server = Studio(CATALOG, directory.name)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        Thread(target=self.server.serve_forever, args=(.01,), daemon=True).start()
+        token = self.request("/api/upload?name=block.stl", block())["model"]
+        study = case_request(token)
+        with patch.object(bambu_cli, "available", return_value=False):
+            sliced = self.request("/api/slice", study)
+            self.assertTrue(self.request(f"/api/surface?study={sliced['study']}")["triangles"])
+            self.request(f"/api/toolpaths?study={sliced['study']}", status=400)  # nothing sliced without Studio
+            self.assertTrue(self.request("/api/analyze", study)["field"]["cells"])
+            rows = self.request("/api/compare", study | {"variants": [{"wall_loops": 3}]})["rows"]
+            self.assertEqual(len(rows), 1)
+            # Hold the calculation at its first step, so that progress and cancel meet a running one.
+            reached, release, replies = Event(), Event(), []
+            load = analysis._load
+
+            def slow(*args):
+                reached.set()
+                release.wait(10)
+                return load(*args)
+
+            with patch.object(analysis, "_load", slow):
+                worker = Thread(target=lambda: replies.append(self.request("/api/analyze", study, status=409)))
+                worker.start()
+                self.assertTrue(reached.wait(10))
+                self.assertTrue(self.request("/api/progress")["busy"])
+                self.request("/api/analyze", study, status=409)  # one at a time
+                self.assertTrue(self.request("/api/cancel", {})["cancelled"])
+                release.set()
+                worker.join(10)
+            self.assertIn("cancel", replies[0]["error"].lower())
+        if bambu_cli.available():
+            own = self.request("/api/slice", study)
+            self.assertIn("bond", self.request(f"/api/toolpaths?study={own['study']}")["layers"][0])
+            plate = next(Path(directory.name).glob("slices/*/part.gcode.3mf")).read_bytes()
+            self.assertGreater(self.request(f"/api/gcode?name=a.gcode.3mf&model={token}", plate)["layers"], 0)
+            self.assertEqual(self.request("/api/slice", study)["slicing"]["source"], "file")
+
 
 if __name__ == "__main__":
     unittest.main()

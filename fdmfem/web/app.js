@@ -25,7 +25,7 @@ const blank = () => ({
 })
 const S = {
   version: "", profiles: {supported: [], filaments: [], processes: []}, part: null, custom: null, customName: "",
-  build: [0, 0, 1], overrides: {}, target: 1.5, display: "surface", chosen: false,
+  build: [0, 0, 1], overrides: {}, target: 2, display: "surface", chosen: false,
   colour: {surface: "plain", layers: "feature", cells: "safety"}, ...blank(),
 }
 
@@ -747,6 +747,14 @@ async function profileList() {
   materialNote()
 }
 
+async function exampleProfiles(wanted) {
+  for (const id of ["printer", "filament", "process"]) {
+    if ([...$(id).options].some(o => o.value === wanted[id])) $(id).value = wanted[id]
+    if (id === "printer") await profileList()
+  }
+  materialNote()
+}
+
 async function openPart(file) {
   cancel()
   $("alert").hidden = true
@@ -754,6 +762,7 @@ async function openPart(file) {
   try {
     part = file ? await api("upload?name=" + encodeURIComponent(file.name), file) : await api("demo")
     surface = await api("surface?model=" + encodeURIComponent(part.model))
+    if (!file && !$("printer").dataset.chosen) await exampleProfiles(part.request)
   } catch (error) {
     fail(error)
     $("empty").hidden = !!S.part
@@ -773,8 +782,8 @@ async function openPart(file) {
   $("empty").hidden = true
   $("partName").textContent = S.part.name
   if (!file) {
-    S.supports = [{type: "face", face: "X-"}]
-    S.cases[0].loads = [{type: "face", face: "X+", amount: 25, unit: "N", dir: [0, 0, -1]}]
+    S.supports = part.request.supports
+    S.cases = part.request.cases.map(P.uiCase)
   }
   fillOverrides()
   fillBuild()
@@ -810,7 +819,11 @@ $("gcodeFile").onchange = () => {
     S.sliceFailed = null
   }).then(() => { footnote(); changed(); sliceNow() }, fail)
 }
-$("printer").onchange = () => profileList().then(changed, fail)
+$("printer").onchange = () => {
+  $("printer").dataset.chosen = "1"
+  localStorage.setItem("printer", $("printer").value)
+  profileList().then(changed, fail)
+}
 $("filament").onchange = () => { materialNote(); changed() }
 $("process").onchange = changed
 $("build").onchange = () => {
@@ -931,7 +944,8 @@ async function start() {
   const data = await api("catalog")
   S.version = data.version
   $("printer").replaceChildren(...data.printers.map(v => h("option", {value: v}, v)))
-  if (data.printers.includes(data.preferred)) $("printer").value = data.preferred
+  const preferred = [data.preferred, localStorage.getItem("printer")].find(p => data.printers.includes(p))
+  if (preferred) { $("printer").value = preferred; $("printer").dataset.chosen = "1" }
   await profileList()
   await openPart()
 }

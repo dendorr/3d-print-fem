@@ -8,9 +8,10 @@ from types import SimpleNamespace
 
 import numpy as np
 from scipy import ndimage
+from scipy.spatial import cKDTree
 
 from . import fasteners, fatigue, loads as load_shapes, submodel
-from .failure import CRITICAL_MM, INFILL_MODE, MODES, average, fracture_normal, tsai_wu
+from .failure import CRITICAL_MM, INFILL_MODE, MODES, corner_average, fracture_normal, tsai_wu
 from .fasteners import Support
 from .fem import VoxelFEM, bond, build_constraints, frames_from_tangent
 from .holes import Hole
@@ -20,6 +21,9 @@ PHASES = ("wall", "shell", "infill")
 COLUMNS = ["i", "j", "k", "safety", "ux", "uy", "uz", "von_mises", "normal_z", "shear_z",
            "interlayer", "bond", "phase", "mode"]
 _LAYER = np.array([0., 0., 1., 1., 1., 0.])    # stresses that pull layers apart: 33, 23, 13
+# How far a face traction on sparse infill is not the structure: Saint-Venant, the face's smaller side,
+# kept within these limits (estimate).
+PATCH_MM = (4 * CRITICAL_MM, 8.0)
 _UNLOADED = 1e6                                # JSON has no infinity
 _MAX_CYCLES = 1e12
 
@@ -79,7 +83,7 @@ class Study:
     field: dict | None   # origin, spacing, columns, cells (global grid, build frame)
     info: list
     warnings: list
-    warm: dict           # pass back as warm= to start the next study of the same grid and supports
+    warm: dict           # pass back as warm= to start the next study of the same part and supports
 
 
 @dataclass(frozen=True)
@@ -169,19 +173,21 @@ class _Domain:
         fraction = np.vstack((sm.f_wall, sm.f_shell, sm.f_inf))
         self.fraction = np.where(fraction > 0.02, fraction, 0.)
 
-    def judge(self, u, valid):
+    def judge(self, u, valid, patch=None):
         """Failure index r = load / static failure load of every cell for one displacement solution.
 
         r is 1/lambda of the worst of 3D Tsai-Wu and the same criterion on the interlayer stresses alone
         (in-plane tension must not hide delamination), averaged over CRITICAL_MM phase by phase; `valid`
-        cells only take part. Residual tension is a fixed prestress.
+        cells only take part. Residual tension is a fixed prestress. In `patch` cells (under a face load) the
+        infill is reported apart as `local`: a traction laid straight on porous infill is not the structure.
         """
         n = len(self.idx)
         strain = self.fem.strains(u)
-        index, layer_index = np.zeros((3, n)), np.zeros((3, n))
+        corners = self.fem.corner_strains(u)
+        index, layer_index = np.zeros((3, 8, n)), np.zeros((3, 8, n))
         mode, road = np.zeros((3, n), int), np.zeros((3, n, 3))
 
-        def check(pid, mask, stress, limits, direction):
+        def check(pid, mask, at, stress, limits, direction):
             cells = np.flatnonzero(mask)
             lam, md = tsai_wu(stress, limits, self.prestress[cells])
             lam_z, md_z = tsai_wu(stress * _LAYER, limits, self.prestress[cells])
@@ -189,33 +195,42 @@ class _Domain:
             lam = np.minimum(lam, lam_z)
             if np.isnan(lam).any():
                 raise RuntimeError("Invalid stress or failure multiplier")
-            layer_index[pid, cells] = np.maximum(layer_index[pid, cells], 1 / np.maximum(lam_z, 1e-3))
+            layer_index[pid, at, cells] = np.maximum(layer_index[pid, at, cells], 1 / np.maximum(lam_z, 1e-3))
             fi = 1 / np.maximum(lam, 1e-3)
-            worse = fi > index[pid, cells]
+            index[pid, at, cells] = np.maximum(index[pid, at, cells], fi)
+            worse = fi > peak[pid, cells]
             hit = cells[worse]
-            index[pid, hit] = fi[worse]
+            peak[pid, hit] = fi[worse]
             mode[pid, hit] = (INFILL_MODE[md] if pid == 2 else md)[worse]
             road[pid, hit] = direction[hit] if direction.ndim == 2 else direction
 
         fraction = self.fraction
+        peak = np.zeros((3, n))
         walls = fraction[0] > 0
-        check(0, walls, np.einsum("nji,nj->ni", self.wall[walls], strain[walls]) @ self.bead.T,
-              self.strengths[walls], self.tdir)
-        for transform, raster, (mask, _) in zip(self.shells, self.rasters, self.skins):
-            m = mask & (fraction[1] > 0)
-            check(1, m, strain[m] @ transform @ self.bead.T, self.strengths[m], raster)
-        m = fraction[2] > 0
-        check(2, m, np.einsum("nij,nj->ni", self.core[m], strain[m]), self.core_limits[m], np.zeros(3))
+        for at, corner in enumerate(corners):
+            check(0, walls, at, np.einsum("nji,nj->ni", self.wall[walls], corner[walls]) @ self.bead.T,
+                  self.strengths[walls], self.tdir)
+            for transform, raster, (mask, _) in zip(self.shells, self.rasters, self.skins):
+                m = mask & (fraction[1] > 0)
+                check(1, m, at, corner[m] @ transform @ self.bead.T, self.strengths[m], raster)
+            m = fraction[2] > 0
+            check(2, m, at, np.einsum("nij,nj->ni", self.core[m], corner[m]), self.core_limits[m], np.zeros(3))
 
         # Each material is averaged over its own volume, so a wall never dilutes the infill behind it.
         def spread(values):
-            rows = [average(self.vm, self.idx, values[p], CRITICAL_MM, valid * fraction[p]) for p in range(3)]
+            rows = [corner_average(self.vm, self.idx, values[p], CRITICAL_MM, valid * fraction[p]) for p in range(3)]
             return np.where(fraction > 0, rows, 0.)
 
-        by_phase = spread(index)
-        return SimpleNamespace(u=u, strain=strain, valid=valid, index=index, mode=mode, road=road,
-                               r=by_phase.max(axis=0), phase=by_phase.argmax(axis=0),
-                               rz=spread(layer_index).max(axis=0))
+        by_phase, by_layer = spread(index), spread(layer_index)
+        local = np.zeros(n)
+        if patch is not None:
+            apart = by_phase.copy()
+            apart[2, patch] = 0
+            if (apart.max(axis=0) * valid).max() > 0:    # nothing but loaded infill: judge it after all
+                local = np.where(patch & valid, by_phase[2], 0.)
+                by_phase, by_layer[2, patch] = apart, 0
+        return SimpleNamespace(u=u, strain=strain, valid=valid, index=peak, mode=mode, road=road, local=local,
+                               r=by_phase.max(axis=0), phase=by_phase.argmax(axis=0), rz=by_layer.max(axis=0))
 
     def free_cells(self, held_nodes):
         """Cells that touch no acting support and no load: idealised ones concentrate stress no real one has."""
@@ -315,7 +330,16 @@ def _solve_all(domain, system, forces, cases, linear, start, cache, val=None):
     return out
 
 
-def _runs(domain, cons, solved, loaded, warnings=None):
+def _patch(domain, nodes):
+    """Cells next to face-loaded nodes, or None."""
+    if not len(nodes):
+        return None
+    points = domain.fem.node_xyz[nodes]
+    reach = np.clip(np.sort(np.ptp(points, axis=0))[1], *PATCH_MM)
+    return cKDTree(points).query(domain.centres)[0] <= reach
+
+
+def _runs(domain, cons, solved, loaded, faced, warnings=None):
     out = {}
     for key, (u, act) in solved.items():
         valid = domain.free_cells(np.concatenate((cons.nodes[act.any(axis=1)], loaded[key[0]])))
@@ -323,8 +347,14 @@ def _runs(domain, cons, solved, loaded, warnings=None):
             warnings.append(f"{key[0]}: every cell touches a support or a load, so the safety factor includes "
                             "the stress peaks of the idealised supports: use a finer mesh")
             valid[:] = True
-        out[key] = domain.judge(u, valid)
+        out[key] = domain.judge(u, valid, _patch(domain, faced[key[0]]))
     return out
+
+
+def _touching(cons, u):
+    """Supports that the displacements u (n_nodes,3) of a similar solution press on."""
+    along = np.einsum("kji,kj->ki", cons.Q, u[cons.nodes])
+    return cons.comp & (~cons.uni | (along <= 1e-9 * max(np.abs(u).max(), 1e-30)))
 
 
 def _refine(refine, box, settings, material, part, supports, cases, forces, solved, z0):
@@ -340,15 +370,19 @@ def _refine(refine, box, settings, material, part, supports, cases, forces, solv
     piece = submodel.cut(refine(submodel.context(box), spacing), box)
     cons = submodel.constraints(piece, supports, fem, vm)
 
-    forces_sub, loaded = {}, {}
+    forces_sub, loaded, faced = {}, {}, {}
     for c in cases:
         total = np.zeros((piece.fem.n_nodes, 3))
+        face = np.zeros(piece.fem.n_nodes, bool)
         for i, load in enumerate(c.loads):
             if submodel.inside(box, fem.node_xyz[nodes[c.name, i]] @ vm.R).any():
                 shape = _load_vector(piece.fem, piece.sm.vm, load)
                 if shape is None:
                     raise ValueError("a load finds no faces on the finer grid")
                 total += shape
+                if isinstance(load, FaceLoad):
+                    face |= np.any(shape != 0, axis=1)
+        faced[c.name] = np.flatnonzero(face)
         forces_sub[c.name] = total
         loaded[c.name] = np.flatnonzero(np.any(total != 0, axis=1))
 
@@ -369,12 +403,11 @@ def _refine(refine, box, settings, material, part, supports, cases, forces, solv
 
     def start(key):
         u0 = at_nodes(key)
-        along = np.einsum("kji,kj->ki", cons.Q, u0[cons.nodes])
-        return u0.ravel(), cons.comp & (~cons.uni | (along <= 1e-9 * max(np.abs(u0).max(), 1e-30)))
+        return u0.ravel(), _touching(cons, u0)
 
     linear = not (cons.comp & cons.uni).any()
     subsolved = _solve_all(domain, system, forces_sub, cases, linear, start, system.cache, val)
-    runs = _runs(domain, cons, subsolved, loaded)
+    runs = _runs(domain, cons, subsolved, loaded, faced)
     near_cut = piece.near_cut(margin)
     for run in runs.values():    # still averaged over, never searched
         run.valid = run.valid & ~near_cut
@@ -400,10 +433,11 @@ def study(sm, settings, material, supports, cases, *, with_field=False, warm=Non
     fem = VoxelFEM(sm.idx, vm.spacing, vm.origin)
     cons, clamped, info, warnings = _constraints(fem, vm, supports)
 
-    forces, loaded = {}, {}
+    forces, loaded, faced = {}, {}, {}
     fully_held = cons.nodes[(cons.comp & ~cons.uni).all(axis=1)]
     for c in cases:
         total = np.zeros((fem.n_nodes, 3))
+        face = np.zeros(fem.n_nodes, bool)
         for load in c.loads:
             shape = _load_vector(fem, vm, load)
             if shape is None:
@@ -415,11 +449,19 @@ def study(sm, settings, material, supports, cases, *, with_field=False, warm=Non
             if lost > 0.1 * np.linalg.norm(shape, axis=1).sum():
                 warnings.append(f"{c.name}: part of a load acts directly on a support and never stresses the part")
             total += shape
+            if isinstance(load, FaceLoad):
+                face[touched] = True
+        faced[c.name] = np.flatnonzero(face)
         forces[c.name] = total
         loaded[c.name] = np.flatnonzero(np.any(total != 0, axis=1))
 
     z0 = vm.origin[2] + sm.idx[:, 2].min() * vm.spacing[2]
     part = _Domain(sm, settings, material, fem, z0)
+    cracked = part.prestress[:, 2] >= part.strengths[:, 4]
+    if cracked.any():
+        warnings.append(f"Residual print stress ({part.prestress[cracked, 2].max():.0f} MPa) reaches the interlayer "
+                        f"strength in {cracked.sum()} cells: the safety factor near 0 means the part is predicted "
+                        "to crack while printing, whatever the load. Check material, temperatures and units")
     system = fem.system(fem.assemble(part.stiffness), cons)
     linear = not (cons.comp & cons.uni).any()
     warm = warm or {}
@@ -428,13 +470,17 @@ def study(sm, settings, material, supports, cases, *, with_field=False, warm=Non
 
     def start(key):
         u0, a0 = previous.get(key, (None, None))
-        if u0 is None or u0.size != fem.ndof or a0.shape != cons.comp.shape:
+        if u0 is None:
             return None, None
-        return u0, None if linear else a0
+        if u0.size == fem.ndof and a0.shape == cons.comp.shape:
+            return u0, None if linear else a0
+        # Another cell size: only a first guess, but it saves most of the search for the contact.
+        u0 = warm["fem"].interpolate(u0, fem.node_xyz)
+        return u0.ravel(), None if linear else _touching(cons, u0)
 
     solved = _solve_all(part, system, forces, cases, linear, start, cache)
     del system
-    runs = _runs(part, cons, solved, loaded, warnings)
+    runs = _runs(part, cons, solved, loaded, faced, warnings)
 
     subs, covered = [], np.zeros(len(sm.idx), bool)
     if refine is not None:
@@ -476,6 +522,12 @@ def study(sm, settings, material, supports, cases, *, with_field=False, warm=Non
                     best = r[j], domain, run, j
         if best is None or best[0] <= 0:
             raise RuntimeError("No finite failure multiplier found. Refine the mesh and check the load")
+        local = max((table[c.name, sign].local.max() * size
+                     for _, table in domains for sign, size in _directions(c)), default=0.)
+        if local > best[0]:
+            warnings.append(f"{c.name}: the infill right under the loaded face reaches safety {1 / local:.2f} "
+                            f"(structure {1 / best[0]:.2f}): spread the load or add walls or skins there, "
+                            "or it may crush locally")
         point, phase, mode, normal = best[1].describe(best[2], best[3])
         life = scale = None
         if c.cycles is not None:
@@ -489,7 +541,7 @@ def study(sm, settings, material, supports, cases, *, with_field=False, warm=Non
     if with_field:
         field = _field(part, runs, subs, solved, covered, cases, results, governing)
     return Study(results, governing, field, info, list(dict.fromkeys(warnings)),
-                 dict(solutions=solved, cache=cache))
+                 dict(solutions=solved, cache=cache, fem=fem))
 
 
 def _fatigue(case, domains):

@@ -16,6 +16,8 @@ from pathlib import Path
 import numpy as np
 from scipy.special import erf, erfcx
 
+from .materials import _DATABASE
+
 _DATA = json.loads(Path(__file__).with_name("thermal.json").read_text(encoding="utf-8"))
 _QUAD = np.r_[0.0, np.geomspace(1e-3, 30.0, 120)]  # time in bead time constants
 _ETA_FLOW, _T_LAYER_CHANGE_S = 0.8, 1.5  # estimate: share of the nominal flow reached, fixed time per layer
@@ -72,7 +74,8 @@ def thermal_for(config) -> ThermalMaterial:
     """Pick the thermal data by Bambu filament id, else by filament type."""
     ftype = (_first(config, "filament_type") or "").upper()
     # Presets carry filament_id, the G-code CONFIG block filament_ids.
-    name = _DATA["filament_ids"].get(_first(config, "filament_id") or _first(config, "filament_ids"))
+    fid = _first(config, "filament_id") or _first(config, "filament_ids")
+    name = _DATA["filament_ids"].get(fid)
     if name is None:
         for key in (ftype, ftype.split("-")[0]):
             key = _DATA["types"].get(key, key)
@@ -86,6 +89,9 @@ def thermal_for(config) -> ThermalMaterial:
     coupon = {k: v[0] for k, v in _DATA["coupon_common"].items()}
     for key in [k for k in row if k.startswith("coupon_")]:
         coupon[key.removeprefix("coupon_")] = row.pop(key)
+    record = _DATABASE["materials"].get(fid)  # this filament's own X-Y / Z beats the family value
+    if record:
+        row["full_healing"] = record["sigma_xy"] / record["sigma_z"]
     return ThermalMaterial(name=name, coupon=BondConditions(**coupon), **row)
 
 

@@ -22,7 +22,7 @@ from .fasteners import Screw, Support
 from .fem import VoxelFEM
 from .geometry import load_mesh, rotation_to_z, voxelize_mesh
 from .holes import find_holes
-from .materials import material_for
+from .materials import infill_C_and_strength, material_for
 from .slicer import PrintSettings, slice_model
 from .solver import Case, FaceLoad, HoleLoad, Supports, TorqueLoad, converged, study
 
@@ -41,6 +41,8 @@ _SETTINGS = {  # override: (type, low, high)
     "infill_direction": (float, -360, 360),
 }
 _FULL_DENSITY = ("zig-zag", "line", "concentric", "alignedrectilinear", "monotonic")
+CONFIDENCE = ("This is an estimate (0.5 to 1.5 times measured break loads in published tests): keep a safety "
+              "factor of 2 to 3 and break a test print.")
 _BREAKS = dict(zip(MODES.values(), (
     "printed lines snap", "neighbouring lines pull apart", "layers peel apart", "layers slide over each other",
     "lines shear apart inside a layer", "plastic gets crushed", "infill tears or crushes",
@@ -192,7 +194,7 @@ def _holes(path, stamp):
     return find_holes(_load(path, stamp))
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=3)  # parsed plates: a repeated study does not parse its G-code again
 def _file(path, stamp):
     return gcode.load_print(path)
 
@@ -303,6 +305,8 @@ class Design:
             self.warnings.append(f"Studio cannot slice {settings.sparse_infill_pattern} infill at 100%: "
                                  "zig-zag is used.")
             settings = replace(settings, sparse_infill_pattern="zig-zag")
+        if 0 < settings.sparse_infill_density < 0.05:
+            self.warnings.append("Infill below 5% is computed as 5%.")
         self.settings, self.workdir, self.file = settings, Path(workdir), sliced_file if use_file else None
 
         if use_file:
@@ -341,7 +345,7 @@ class Design:
             return None
         process, filament = _overrides(self.preset, settings, self.config)
         path = bambu_cli.slice_part(self.build, self.config, self.workdir / "slices", {**process, **filament})
-        return gcode.load_print(path).align(self.build)
+        return copy.copy(_file(str(path), _stamp(path))).align(self.build)
 
     # grids
 
@@ -402,8 +406,12 @@ class Design:
         if printed is None:
             sm = slice_model(vm, settings, self.material)
             sm.rho_inf = np.full(len(sm.idx), settings.sparse_infill_density)
-            return sm
-        return (_window(printed, vm) if window else printed).sliced_model(vm, settings, self.material)
+        else:
+            sm = (_window(printed, vm) if window else printed).sliced_model(vm, settings, self.material)
+        # No roads there (gaps in solid cells, 0 % infill): the solver would judge it as 5 % infill. Under its
+        # 2 % sliver threshold it keeps a trace of stiffness and cannot be the thing that breaks.
+        sm.f_inf = np.where(sm.rho_inf < 0.025, np.minimum(sm.f_inf, 0.01), sm.f_inf)
+        return sm
 
     def sliced(self, vm, window=False):
         """SlicedModel on vm, with the reinforced boxes and the weld of the layers each cell spans."""
@@ -494,7 +502,16 @@ class Design:
             if not len(hit):
                 hit = [np.abs((top + bottom) / 2 - low - dz / 2).argmin()]
             bond[i], residual[i] = layers["bond"][hit].min(), layers["residual"][hit].max()
-        sm.bond, sm.residual_mpa = bond[where.ravel()], residual[where.ravel()] * _solid(sm)
+        # Homogenized infill carries the same fraction of its strength as solid plastic does; scaled by density
+        # alone, thin infill would be prestressed past its strength and "break" unloaded.
+        # shortcut: one stress per cell, so walls sharing a cell with infill lose up to the residual (~2 MPa);
+        # pass it per phase if solver.py ever takes it.
+        density = np.clip(np.round(sm.rho_inf * 20) / 20, 0.05, 1.0)  # as the solver rounds it
+        pattern = sm.settings.sparse_infill_pattern
+        levels, at = np.unique(density, return_inverse=True)
+        along_z = np.array([infill_C_and_strength(self.material, r, pattern, 1.0, 1.0)[1][4] for r in (*levels, 1.0)])
+        share = np.where(sm.f_inf > 0.02, (along_z[:-1] / along_z[-1])[at.ravel()], 1.0)
+        sm.bond, sm.residual_mpa = bond[where.ravel()], residual[where.ravel()] * share
 
     # supports and loads
 
@@ -567,14 +584,15 @@ def _part_of(tick, start, share):
     return lambda text, fraction: tick(text, start + share * fraction)
 
 
-def _solve(design, req, vm, sm, tick, fraction, with_field=False):
+def _solve(design, req, vm, sm, tick, fraction, with_field=False, warm=None):
     supports, cases, planes = design.boundary(req, vm, sm)
 
     def refine(box, spacing):
         tick("Refining around the screws and the weak spot", fraction)
         return design.sliced(design.submesh(vm, planes, box, spacing), window=True)
 
-    return study(sm, design.settings, design.material, supports, cases, with_field=with_field, refine=refine)
+    return study(sm, design.settings, design.material, supports, cases, with_field=with_field, warm=warm,
+                 refine=refine)
 
 
 def _thin_share(mask):
@@ -602,21 +620,27 @@ def _run(catalog, req, workdir, tick, *, with_field, **design):
     if thin > 0.05:
         warnings.append(f"{thin:.0%} of the part is in sections less than 3 cells thick ({vm.spacing[0]:.2f} mm "
                         "cells): bending there is approximate. Use a finer quality or a smaller cell size.")
-    tick(f"Solving {len(sm.idx)} cells", 0.28)
-    fine = _solve(design, req, vm, sm, tick, 0.5, with_field)
-    warnings += fine.warnings
-    info = [f"Mesh: {vm.spacing[0]:.2f} mm cells ({len(sm.idx)})", *fine.info]
-    studies, coarse_h = [fine], vm.spacing[0] * COARSER
-    tick("Checking on a second mesh size", 0.7)
+    coarse, failed, coarse_h = None, None, vm.spacing[0] * COARSER
+    tick("Solving on coarse cells", 0.28)    # first, because it tells the fine mesh where the supports touch
     try:
         coarse_vm = design.coarser(vm)
         coarse_h = coarse_vm.spacing[0]
         coarse_sm = design.sliced(coarse_vm)
-        studies.append(_solve(design, req, coarse_vm, coarse_sm, tick, 0.85))
-        info.insert(1, f"Checked with {coarse_h:.2f} mm cells ({len(coarse_sm.idx)})")
-        warnings += [f"Coarse mesh check: {w}" for w in studies[1].warnings if w not in fine.warnings]
+        coarse = _solve(design, req, coarse_vm, coarse_sm, tick, 0.4)
     except (ValueError, RuntimeError) as error:
-        warnings.append(f"The second mesh size could not be solved ({error}), so the number has no mesh check.")
+        failed = error
+    tick(f"Solving {len(sm.idx)} cells", 0.5)
+    warm = coarse and dict(solutions=coarse.warm["solutions"], fem=coarse.warm["fem"])
+    fine = _solve(design, req, vm, sm, tick, 0.75, with_field, warm)
+    warnings += fine.warnings
+    info = [f"Mesh: {vm.spacing[0]:.2f} mm cells ({len(sm.idx)})", *fine.info]
+    studies = [fine]
+    if coarse:
+        studies.append(coarse)
+        info.insert(1, f"Checked with {coarse_h:.2f} mm cells ({len(coarse_sm.idx)})")
+        warnings += [f"Coarse mesh check: {w}" for w in coarse.warnings if w not in fine.warnings]
+    else:
+        warnings.append(f"The second mesh size could not be solved ({failed}), so the number has no mesh check.")
     result = _summary(design, req, studies)
     response = dict(study=secrets.token_urlsafe(12), rotation=design.R.tolist(), result=result,
                     thermal=design.thermal, slicing=dict(source=design.source, layers=len(design.layers["z"])),
@@ -671,17 +695,17 @@ def _summary(design, req, studies):
 
 
 def _explain(result, req, heat, short):
-    """Two sentences: what breaks, where and at which load; then the most useful next step."""
-    x, y, z = result["critical_point_mm"]
+    """What breaks, where and at which load; the most useful next step; how far to trust it."""
+    x, y, z = (round(v) + 0 for v in result["critical_point_mm"])
     where = {"wall": " in the walls", "shell": " in the solid top or bottom"}.get(result["phase"], "")
     case = result["cases"][result["governing"]]
-    first = (f"Expected first break: the {_BREAKS[result['mode']]}{where} near X {x:.0f}, Y {y:.0f}, Z {z:.0f} mm, "
+    first = (f"Expected first break: the {_BREAKS[result['mode']]}{where} near X {x}, Y {y}, Z {z} mm, "
              f"at about {case['break_load']} ({result['safety_factor']:.2g} times what you apply).")
     risk = heat["risk"]
     if not result["reliable"]:
         gap = ("the check on a second mesh size failed" if result["spread_pct"] is None
                else f"the two mesh sizes differ by {result['spread_pct']:.0f}%")
-        second = f"Treat that number as rough, because {gap}: try a finer quality and break a test print."
+        second = f"Treat that number as rough, because {gap}: try a finer quality."
     elif short:
         second = (f"Under repeated loading it would last about {short[0]['cycles_to_failure']:.2g} cycles, fewer than "
                   "you asked, so lower the load or strengthen that spot.")
@@ -698,8 +722,8 @@ def _explain(result, req, heat, short):
         second = (f"It meets your target, but there is a {risk['level']} risk of layers splitting as it cools: "
                   f"{advice}.")
     else:
-        second = f"It meets your target of {req['target']:g}; still break one test print before you rely on it."
-    return f"{first} {second}"
+        second = f"It meets your target of {req['target']:g}."
+    return f"{first} {second} {CONFIDENCE}"
 
 
 # ---- entry points ----------------------------------------------------------------------------------------------
@@ -779,8 +803,11 @@ def optimize_study(catalog, request, *, workdir, progress=None, cancelled=None):
                             progress=lambda text: state.update(text=text))
     best = out["recommended"]
     settings = PrintSettings(**best["settings"])
-    checked = _run(catalog, req, workdir, _part_of(tick, 0.8, 0.2), with_field=False, settings=settings,
-                   direction=best["build_direction"], modifiers=best["modifiers"])[0]
+    same = (not best["modifiers"] and np.allclose(best["build_direction"], req["build_direction"])
+            and replace(settings, build_direction=design.settings.build_direction) == design.settings)
+    checked = baseline if same else _run(catalog, req, workdir, _part_of(tick, 0.8, 0.2), with_field=False,
+                                         settings=settings, direction=best["build_direction"],
+                                         modifiers=best["modifiers"])[0]
     out["verified"] = {name: {key: response[key] for key in ("result", "thermal", "rotation", "warnings")}
                        for name, response in (("baseline", baseline), ("recommended", checked))}
     result = checked["result"]

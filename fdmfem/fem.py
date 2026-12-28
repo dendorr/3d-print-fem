@@ -172,6 +172,12 @@ class VoxelFEM:
         self.ndof = 3 * self.n_nodes
         self.Gflat, self.B0 = element_basis(self.spacing)
         self._near = None
+        # Corner strain operators. Each shear is taken mid-edge (varying only across its own plane), which
+        # drops the parasitic shear a trilinear brick shows in bending.
+        self.Bc = np.stack([_B_at(a, b, c, self.spacing) for a, b, c in _NAT])
+        for k, (a, b, c) in enumerate(_NAT):
+            for row, at in ((3, (a, 0, 0)), (4, (0, b, 0)), (5, (0, 0, c))):
+                self.Bc[k, row] = _B_at(*at, self.spacing)[row]
 
     def _build_pattern(self):
         E = len(self.idx)
@@ -268,6 +274,11 @@ class VoxelFEM:
     def strains(self, u: np.ndarray) -> np.ndarray:
         ue = u[self.edof]
         return ue @ self.B0.T
+
+    def corner_strains(self, u: np.ndarray) -> np.ndarray:
+        """Strains (8,E,6) at the corners, in NODE_OFFS order."""
+        ue = u[self.edof]
+        return np.stack([ue @ B.T for B in self.Bc])
 
 
 class System:
@@ -374,9 +385,10 @@ class System:
             ml = pyamg.smoothed_aggregation_solver(
                 A, B=modes.reshape(-1, 6), max_coarse=500, strength=("symmetric", {"theta": 0.0}),
                 smooth="jacobi", improve_candidates=None, coarse_solver="splu",
-                # one sweep each way keeps the preconditioner symmetric at half the cost of two symmetric ones
-                presmoother=("block_gauss_seidel", {"sweep": "forward"}),
-                postsmoother=("block_gauss_seidel", {"sweep": "backward"}))
+                # one sweep each way keeps the preconditioner symmetric at half the cost of two symmetric ones.
+                # Point, not block: pyamg 5.3 inverts some well-conditioned 3x3 blocks wrongly and CG diverges.
+                presmoother=("gauss_seidel", {"sweep": "forward"}),
+                postsmoother=("gauss_seidel", {"sweep": "backward"}))
             cache.update(ml=ml.aspreconditioner(), diag=diag, act=act.copy())
             x, info = cg(A, b, x0=x, rtol=tol, maxiter=1000, M=cache["ml"])
         if info or not np.isfinite(x).all():

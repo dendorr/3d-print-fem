@@ -180,7 +180,7 @@ def demo_request() -> dict:
         "printer": "Bambu Lab H2S 0.4 nozzle",
         "filament": "Bambu PETG Basic @BBL H2S",
         "process": "0.20mm Standard @BBL H2S",
-        "target": 1.5,
+        "target": 2,
         "custom": None,
         "build_direction": [0, 0, 1],
         "supports": [dict(type="screw", hole=i, **screw) for i, hole in enumerate(holes) if hole.seat_radius]
