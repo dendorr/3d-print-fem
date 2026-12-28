@@ -6,7 +6,7 @@ middle. Nothing is clamped, the largest moment is at mid-span, and the break loa
     F = 2 * flexural_strength * b * h^2 / (3 * (L - w/2))    b width, h thickness along the load
 
     flat, upright  80 x 10 x 4 mm, L = 64 (the ISO 178 bar), w = 4: F = 1.72 N per MPa = 0.175 kg per MPa
-                   datasheet PETG bending strength 48..83 MPa -> 8..15 kg
+                   datasheet PETG bending strength 48..75 MPa -> 8..13 kg
     infill         170 x 25 x 15 mm, L = 150, w = 20: F = 26.8 N per MPa = 2.73 kg per MPa
                    PETG Basic gyroid 10..25 % or grid up to 15 % -> about 3..16 kg
 
@@ -24,17 +24,22 @@ from types import SimpleNamespace
 import numpy as np
 from scipy import stats
 
-from .materials import _DATABASE, Material, infill_C_and_strength, material_for
+from . import thermal
+from .failure import CRITICAL_MM
+from .materials import _DATABASE, _DENSE, Material, infill_C_and_strength, material_for
+from .profiles import Catalog
+from .slicer import PrintSettings
 
 G0 = 9.80665
 # Size (x, y, z) as printed, support span, width, thickness along the load, strap width; all mm.
 GEOMETRY = {"flat": ((80., 10., 4.), 64., 10., 4., 4.),
             "upright": ((4., 10., 80.), 64., 10., 4., 4.),
             "infill": ((170., 25., 15.), 150., 25., 15., 20.)}
-# Bambu TDS, MPa: tensile XY, tensile Z (ISO 527), bending XY, bending Z (ISO 178).
-DATASHEET = {"GFG00": (48, 39, 81, 64, "PETG Basic TDS V2.0"),
-             "GFG02": (34, 23, 64, 48, "PETG HF TDS V1.0"),
-             "GFG50": (59, 38, 83, 62, "PETG-CF TDS V2.0")}
+# Data-sheet MPa: tensile XY, tensile Z (ISO 527), bending XY, bending Z (ISO 178), name of the sheet.
+DATASHEET = {fid: (r["sigma_xy"], r["sigma_z"], r["flex_xy"], r["flex_z"], f"{r['name']} TDS")
+             for fid, r in _DATABASE["materials"].items() if "flex_xy" in r}
+# Presets whose speeds and cooling stand for "your usual settings" when computing the coupon layer time.
+_PRINTER, _PROCESS = "Bambu Lab H2S 0.4 nozzle", "0.20mm Standard @BBL H2S"
 # Estimate for other filaments: a rectangular section that yields fully carries 1.5x the elastic moment.
 DEFAULT_FLEX_RATIO = 1.5
 
@@ -90,7 +95,7 @@ def flexural_ratios(filament_id):
     """(XY ratio, Z ratio, source) of bending strength over tensile strength."""
     if filament_id in DATASHEET:
         xt, zt, fx, fz, sheet = DATASHEET[filament_id]
-        return fx / xt, fz / zt, f"Bambu {sheet}, ISO 178 over ISO 527"
+        return fx / xt, fz / zt, f"{sheet}, ISO 178 over ISO 527"
     return DEFAULT_FLEX_RATIO, DEFAULT_FLEX_RATIO, "estimate, plastic-section theory"
 
 
@@ -200,6 +205,61 @@ def _property(name, values, prior, warnings, scatter_limit):
     return dict(s, prior=prior, source="measured")
 
 
+def _preset(filament_id):
+    """Installed Bambu settings of this filament, or the bare id when Studio or the preset is missing."""
+    try:
+        catalog = Catalog()
+        for name in catalog.filaments(_PRINTER):
+            config = catalog.settings(_PRINTER, name, _PROCESS)
+            if config.get("filament_id") == filament_id:
+                return config
+    except (OSError, ValueError):
+        pass
+    return {"filament_id": filament_id}
+
+
+def coupon_print(filament_id, settings, config=None):
+    """Thermal state of the upright bars, printed together as the instructions say.
+
+    settings: nozzle_temperature, layer_height and optionally layer_time_s and fan_pct read from the slicer.
+    Returns bond (weld relative to the data-sheet coupon), residual_per_mpa (shrinkage tension per MPa of
+    modulus), layer_time_s and fan_pct. ValueError when the thermal model does not know the material.
+    """
+    config = config or _preset(filament_id)
+    th = thermal.thermal_for(config)
+    h, width = settings.layer_height, th.coupon.line_width_mm
+    try:
+        widths = PrintSettings.from_bambu(config)
+        inner, outer = widths.inner_wall_line_width, widths.outer_wall_line_width
+    except ValueError:
+        inner = outer = width
+    time = getattr(settings, "layer_time_s", None)
+    if time is None:
+        (x, y, _), copies = GEOMETRY["upright"][0], COUPONS["upright"]["copies"]
+        sliced = SimpleNamespace(layer_height=h, inner_wall_line_width=inner, outer_wall_line_width=outer)
+        time = float(thermal.layer_time(sliced, config, copies * x * y * h))
+    fan = getattr(settings, "fan_pct", None)
+    if fan is None:
+        fan = float(thermal.fan_at(config, time)) if "fan_min_speed" in config else th.coupon.fan_pct
+    cond = thermal.BondConditions(
+        nozzle_c=settings.nozzle_temperature, bed_c=float(thermal._first(config, "textured_plate_temp", 0))
+        or th.coupon.bed_c, chamber_c=float(thermal._first(config, "chamber_temperatures", 0)), fan_pct=fan,
+        layer_height_mm=h, line_width_mm=inner, layer_time_s=time, z_mm=GEOMETRY["upright"][0][2] / 2)
+    return dict(bond=float(thermal.bond_factor(th, cond)), layer_time_s=time, fan_pct=fan,
+                residual_per_mpa=float(thermal.residual_stress(th, cond, 1.0, 1.0)))
+
+
+def analysis_ratio(kind, flex_ratio):
+    """Break load the analysis predicts for a coupon over the load really measured on it.
+
+    The analysis knows tensile strength and averages the stress over CRITICAL_MM: in a bar bent through
+    its thickness h the average sits a mean depth d below the skin, where the stress is 1 - 2 d / h of the
+    peak. A bar really breaks at flex_ratio times the tensile strength.
+    """
+    depth = CRITICAL_MM / 2 * math.sqrt(2 / math.pi)  # mean of a one-sided Gaussian of sigma CRITICAL_MM / 2
+    return 1 / (1 - 2 * depth / GEOMETRY[kind][3]) / flex_ratio
+
+
 def _part_correction(rows, warnings):
     ratios = []
     for label, row in rows:
@@ -232,22 +292,23 @@ def _part_correction(rows, warnings):
     return out
 
 
-def fit(measurements, material, settings=None, *, filament_id=None, bond=1.0, flex_ratio=None):
+def fit(measurements, material, settings=None, *, filament_id=None, bond=None, flex_ratio=None):
     """Turn raw test results into material records for `material_file`.
 
     measurements: list of dicts, see WRITE_DOWN; "kind" is flat, upright, infill or part.
-    material: the starting `Material`. settings: needed for infill rows (PrintSettings or anything with
-    sparse_infill_pattern and sparse_infill_density). bond: thermal bond factor of the upright coupon
-    print (1 = datasheet conditions). flex_ratio: (XY, Z) bending/tensile override.
+    material: the starting `Material`. settings: PrintSettings or anything with nozzle_temperature and
+    layer_height (see coupon_print), plus sparse_infill_pattern and sparse_infill_density for infill rows.
+    bond: weld of the upright coupon print relative to the data-sheet coupon; None computes it from the
+    thermal model. flex_ratio: (XY, Z) bending/tensile override.
 
-    Returns material and design_material ({filament_id: record}), properties, infill,
-    part_correction and warnings.
+    Returns material and design_material ({filament_id: record}), properties, infill, part_correction,
+    bond_factor, analysis_ratio (see analysis_ratio) and warnings.
     """
     if filament_id is None:
         filament_id = next((k for k, v in _DATABASE["materials"].items() if v["name"] == material.name), None)
         if filament_id is None:
             raise ValueError("Give the filament ID of this material (filament_id).")
-    if isinstance(bond, bool) or not isinstance(bond, (int, float)) or not .05 <= bond <= 3:
+    if bond is not None and (isinstance(bond, bool) or not isinstance(bond, (int, float)) or not .05 <= bond <= 3):
         raise ValueError("bond factor must be a number from 0.05 to 3.")
     ratio_xy, ratio_z, ratio_source = flexural_ratios(filament_id)
     if flex_ratio is not None:
@@ -281,10 +342,30 @@ def fit(measurements, material, settings=None, *, filament_id=None, bond=1.0, fl
             e = _modulus(bending, prior / material.E_z * shear)
             _check(e, prior, .2, 4, label, "stiffness", warnings)
             samples["E_xy"].append(e / material.k_E1)
+    residual = 0.0
+    if rows["upright"] and bond is None:
+        bond = 1.0
+        if getattr(settings, "nozzle_temperature", None) and getattr(settings, "layer_height", None):
+            try:
+                cooled = coupon_print(filament_id, settings)
+            except ValueError as exc:
+                warnings.append(f"{exc} The upright bars are taken as welded like the data sheet.")
+            else:
+                stiffness = np.mean(samples["E_xy"]) if samples["E_xy"] else material.E_xy
+                bond, residual = cooled["bond"], cooled["residual_per_mpa"] * float(stiffness)
+                warnings.append(
+                    f"Upright bars: at {cooled['layer_time_s']:.0f} s per layer and {cooled['fan_pct']:.0f} % fan the "
+                    f"thermal model gives a weld of {bond:.2f} of the data-sheet one and {residual:.1f} MPa of "
+                    "shrinkage tension. Both are taken out of the strength between layers, so that the analysis "
+                    "does not count the cooling of a part twice.")
+        else:
+            warnings.append("Give nozzle_c and layer_height_mm, or the upright bars are taken as welded like the "
+                            "data sheet whatever their real cooling was.")
+    bond = 1.0 if bond is None else bond
     for label, row in rows["upright"]:
         stress, bending = _specimen(row, label, warnings)
         if stress is not None:
-            between = stress / ratio_z / bond
+            between = (stress / ratio_z + residual) / bond
             _check(between, material.sigma_z, .15, 2.5, label, "strength between layers", warnings)
             samples["sigma_z"].append(between)
         if bending:
@@ -330,8 +411,9 @@ def fit(measurements, material, settings=None, *, filament_id=None, bond=1.0, fl
     if rows["infill"]:
         density = getattr(settings, "sparse_infill_density", None)
         pattern = getattr(settings, "sparse_infill_pattern", None)
-        if density is None or not 0 < density < 1 or pattern not in _DATABASE["infill"]:
-            raise ValueError("Infill blocks need infill_pattern (a known one) and infill_density_pct below 100.")
+        if density is None or not 0 < density <= _DENSE or pattern not in _DATABASE["infill"]:
+            raise ValueError("Infill blocks need infill_pattern (a known one) and infill_density_pct of "
+                             f"{100 * _DENSE:.0f} or less (denser ones behave like solid plastic).")
         fitted = Material(material.name, material.density,
                           **{k: main[k] for k in (*samples, *_DATABASE["bead"])})
         stiffness, strengths = infill_C_and_strength(fitted, density, pattern)
@@ -365,7 +447,17 @@ def fit(measurements, material, settings=None, *, filament_id=None, bond=1.0, fl
             design["infill"] = scaled("design")
         warnings.append("Infill: the block is only a few lattice cells thick, treat its factors as rough. "
                         "Only the in-plane values are measured, the Z ones stay estimates. The factors are "
-                        "saved under 'infill' in material.json; this version of the analysis does not use them yet.")
+                        "saved under 'infill' in material.json.")
+
+    expected = {kind: analysis_ratio(kind, ratio) for kind, ratio, key in
+                (("flat", ratio_xy, "sigma_xy"), ("upright", ratio_z, "sigma_z")) if samples[key]}
+    if expected:
+        shown = " and ".join(f"{100 * v:.0f} % ({k})" for k, v in expected.items())
+        warnings.append(f"Do not expect the analysis of a coupon to return your break load: it will predict about "
+                        f"{shown} of it. It uses tensile strength (bars break {ratio_xy:.2f}/{ratio_z:.2f} times "
+                        f"higher in bending) and averages the stress over {CRITICAL_MM:g} mm below the skin, which "
+                        "in a 4 mm bar gives back "
+                        f"{100 * (analysis_ratio('flat', 1) - 1):.0f} %. This is not corrected away.")
 
     # Excluded specimens must not produce a "calibrated" record made of the old estimates.
     measured = any(samples.values()) or bool(infill and (infill["strength"]["n"] or infill["stiffness"]["n"]))
@@ -374,7 +466,7 @@ def fit(measurements, material, settings=None, *, filament_id=None, bond=1.0, fl
                 design_material={filament_id: design} if measured and design else None,
                 properties=properties, infill=infill,
                 part_correction=_part_correction(rows["part"], warnings),
-                warnings=warnings)
+                bond_factor=bond, analysis_ratio=expected, warnings=warnings)
 
 
 def report(result):
@@ -439,7 +531,7 @@ def instructions():
               "   bucket + water + strap. The bar breaks, or bends more and more: the highest load is break_kg.",
               "", "Expected break load (datasheet values; anything from half to 1.5x is normal):"]
     for fid, (_, _, flat, upright, sheet) in DATASHEET.items():
-        lines.append(f"   {sheet.split(' TDS')[0]:8} flat {break_kg('flat', flat):4.0f} kg, "
+        lines.append(f"   {sheet.split(' TDS')[0]:18} flat {break_kg('flat', flat):4.0f} kg, "
                      f"upright {break_kg('upright', upright):4.0f} kg")
     basic = material_for({"filament_id": "GFG00", "filament_density": 1.25})
     for pattern, density in (("gyroid", .15), ("grid", .15)):
@@ -447,8 +539,10 @@ def instructions():
         lines.append(f"   infill block, PETG Basic {100 * density:.0f} % {pattern}: {break_kg('infill', strength):.0f} kg")
     lines += ["", "5. WRITE DOWN, in results.json (one line per bar)"]
     lines += [f"   - {text}" for text in WRITE_DOWN]
-    lines += ["   Set filament_id (GFG00 PETG Basic, GFG02 PETG HF, GFG50 PETG-CF), nozzle_c, layer_height_mm,",
-              "   and the infill pattern and density you printed. Leave untested lines at null.", "",
+    lines += ["   Set filament_id (GFG00 PETG Basic, GFG02 PETG HF, GFG50 PETG-CF, ...), nozzle_c,",
+              "   layer_height_mm, and the infill pattern and density you printed. layer_time_s and fan_pct of the",
+              "   upright bars can be read from Bambu Studio's preview; left at null they are estimated.",
+              "   Leave untested lines at null.", "",
               "6. COMPUTE",
               "   From the program folder: python -m fdmfem.coupons fit PATH/results.json",
               "   It writes material.json (typical values) and material_design.json (cautious lower values)",
@@ -462,7 +556,7 @@ def _template():
     blank = dict.fromkeys(("break_kg", "deflection_kg", "deflection_mm", "break_offset_mm",
                            "width_mm", "thickness_mm"))
     return dict(filament_id="GFG00", nozzle_c=None, layer_height_mm=None, infill_pattern="gyroid",
-                infill_density_pct=15, bond_factor=1.0,
+                infill_density_pct=15, layer_time_s=None, fan_pct=None, bond_factor=None,
                 coupons=[dict(kind=kind, **blank) for kind, c in COUPONS.items() for _ in range(c["copies"])],
                 parts=[])
 
@@ -498,10 +592,12 @@ def fit_file(path):
         sparse_infill_density=None if density is None else density / 100,
         sparse_infill_pattern=data.get("infill_pattern"),
         nozzle_temperature=_number(data, "nozzle_c", "results", 150, 350),
-        layer_height=_number(data, "layer_height_mm", "results", .04, 1))
+        layer_height=_number(data, "layer_height_mm", "results", .04, 1),
+        layer_time_s=_number(data, "layer_time_s", "results", 1, 3600),
+        fan_pct=_number(data, "fan_pct", "results", 0, 100))
     rows = data.get("coupons", []) + [dict(r, kind="part") if isinstance(r, dict) else r
                                       for r in data.get("parts", [])]
-    result = fit(rows, material, settings, filament_id=fid, bond=data.get("bond_factor", 1.0))
+    result = fit(rows, material, settings, filament_id=fid, bond=data.get("bond_factor"))
     for key, name in (("material", "material.json"), ("design_material", "material_design.json")):
         if result[key]:
             (path.parent / name).write_text(json.dumps(result[key], indent=2), encoding="utf-8")

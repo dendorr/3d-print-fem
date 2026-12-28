@@ -75,21 +75,14 @@ class StudioTests(unittest.TestCase):
         self.request("/api/upload?name=mesh.stl", b"a", 413, **{"Content-Length": "999999999"})
         self.request("/../mechanics.json", status=404)
 
-    def test_material_json_cannot_select_server_file(self):
+    def test_client_cannot_name_server_files(self):
         model = self.request("/api/demo")["model"]
-        self.request("/api/compare", {"model": model, "material_file": "file.json"}, 400)
-        self.request("/api/analyze", {"model": model, "custom": "file.json"}, 400)
-        custom = {"sample": {"name": "fixture"}}
+        for key in ("material_file", "gcode"):
+            self.request("/api/analyze", {"model": model, key: "file.json"}, 400)
 
-        def check(catalog, path, material_file):
-            self.assertEqual(json.loads(material_file.read_text(encoding="utf-8")), custom)
-            return {"success": True}
-
-        with patch("fdmfem.analysis.analyze", side_effect=check):
-            result = self.request("/api/analyze", {"model": model, "custom": custom})
-            self.assertTrue(result["success"])
-        self.assertFalse((self.server.directory / "material.json").exists())
-
+    def test_progress_and_cancel_when_idle(self):
+        self.assertFalse(self.request("/api/progress")["busy"])
+        self.assertFalse(self.request("/api/cancel", {})["cancelled"])
 
 if __name__ == "__main__":
     unittest.main()

@@ -237,6 +237,7 @@ flat in int vFeature, vLayer, vId;
 flat in float vBond;
 uniform vec3 uPalette[8];
 uniform int uColourBy, uSupport, uGhost, uLayerBond;
+uniform vec3 uPaper;
 uniform float uDetail, uBand;
 out vec4 outColor;
 void main() {
@@ -257,7 +258,7 @@ void main() {
   float groove = 1. - uDetail*depth*(1. - smoothstep(0., .62, vUp));
   float alternate = vLayer % 2 == 1 ? 1. - uBand : 1.;
   vec3 colour = base*(.16 + .84*shade(n))*groove*alternate + .10*uDetail*shine(n);
-  if (uGhost == 1) colour = mix(vec3(.91, .93, .95), base*shade(n)*groove, .24);
+  if (uGhost == 1) colour = mix(uPaper, base*shade(n)*groove, .24);
   outColor = vec4(colour, 1);
 }`
 
@@ -270,6 +271,7 @@ void main() { vXY = aPos.xy; gl_Position = uMVP*vec4(aPos, 1); }`
 export const PLATE_FS = `
 in vec2 vXY;
 uniform vec2 uAnchor;
+uniform int uDark;
 out vec4 outColor;
 float grid(float period) {
   vec2 q = (vXY - uAnchor)/period, d = abs(fract(q + .5) - .5)/fwidth(q);
@@ -279,7 +281,8 @@ void main() {
   float perMm = 1./max(fwidth(vXY.x) + fwidth(vXY.y), 1e-6);
   float minor = grid(1.)*smoothstep(4., 9., perMm), major = grid(10.), fifth = grid(50.);
   float line = max(max(minor*.13, major*.34), fifth*.5);
-  vec3 tone = mix(vec3(.80, .83, .86), vec3(.30, .42, .53), clamp(line*1.7, 0., 1.));
+  vec3 tone = uDark == 1 ? mix(vec3(.16, .19, .24), vec3(.47, .55, .68), clamp(line*1.7, 0., 1.))
+    : mix(vec3(.80, .83, .86), vec3(.30, .42, .53), clamp(line*1.7, 0., 1.));
   float alpha = max(.42, line + .22);
   outColor = vec4(tone*alpha, alpha);
 }`

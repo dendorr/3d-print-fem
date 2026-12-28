@@ -3,14 +3,16 @@ import argparse
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
-from .analysis import compare
+from . import analysis
 from .profiles import Catalog
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", nargs="?", type=Path, help="Local JSON case; omit for desktop mode")
+    parser.add_argument("case", nargs="?", type=Path,
+                        help="JSON request as sent to /api/analyze (or /api/compare), with model as a file path")
     parser.add_argument("--profiles", help="Directory containing BBL.json")
     parser.add_argument("--list", nargs="?", const="", metavar="PRINTER",
                         help="List printers or show compatible presets for a printer")
@@ -25,10 +27,19 @@ def main():
             case = json.loads(args.case.read_text(encoding="utf-8-sig"))
             if not isinstance(case, dict):
                 raise ValueError("Expected a JSON case object")
-            for key in ("model", "material_file"):
+            for key in ("model", "material_file", "gcode"):
                 if case.get(key):
-                    case[key] = args.case.parent / case[key]
-            output = compare(catalog, **case)
+                    case[key] = str(args.case.parent / case[key])
+            calculate = analysis.compare if "variants" in case else analysis.run
+
+            def progress(text, fraction):
+                print(f"{fraction:4.0%}  {text}", file=sys.stderr, flush=True)
+
+            with TemporaryDirectory(prefix="rea-fem-") as directory:
+                output = calculate(catalog, case, workdir=directory, progress=progress)
+            # The cell field and the viewer id only mean something in the app.
+            output.pop("field", None)
+            output.pop("study", None)
         else:
             from .studio import launch
             launch(catalog)

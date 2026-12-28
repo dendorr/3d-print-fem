@@ -34,6 +34,8 @@ export class Viewer {
     this.fraction = 1
     this.scale = 0
     this.holeList = []
+    this.items = []
+    this.tints = []
     this.versions = {field: 0, surface: 0, roads: 0}
     this.target = [0, 0, 0]
     this.zoom = 1
@@ -61,6 +63,8 @@ export class Viewer {
       this.field = this.triangles = this.roads = this.bounds = this.framed = this.marker = this.probe = null
       this.layerSel = this.hovered = null
       this.holeList = []
+      this.items = []
+      this.tints = []
       this.versions.surface++
       this.versions.roads++
       this.mode(this.modeKey)
@@ -71,6 +75,16 @@ export class Viewer {
     this.mode(this.modeKey)
     this.autofit()
   }
+
+  // A stale result is removed without losing the surface and the layers.
+  dropField() {
+    this.field = this.bounds = this.probe = null
+    this.versions.field++
+    this.prepared = null
+    this.mode(this.modeKey)
+  }
+
+  theme(dark) { this.dark = dark; this.draw() }
 
   surface(triangles) {
     this.triangles = triangles?.length ? triangles : null
@@ -142,12 +156,42 @@ export class Viewer {
   deform(scale) { this.scale = scale; this.draw() }
   mesh(enabled) { this.grid = enabled; this.draw() }
 
-  // fixed and loaded: a face name ("X-"), a hole {center}, or an array of either.
-  conditions(fixed, loaded, force) {
-    this.fixed = fixed
-    this.loaded = loaded
-    this.force = force
+  // Supports and loads drawn on the part, in build coordinates:
+  // {kind: "fixed"|"table"|"force"|"torque", center, dir}
+  conditions(items) {
+    this.items = items || []
     this.draw()
+  }
+
+  // Translucent faces: [{points: flat xyz triangles, normal, color}]
+  patches(list) {
+    // the outline (edges used by one triangle only) stands in for a face turned away from the camera
+    this.tints = (list || []).map(tint => {
+      const edges = new Map()
+      for (let t = 0; t + 9 <= tint.points.length; t += 9) for (const [i, j] of [[0, 3], [3, 6], [6, 0]]) {
+        const a = [0, 1, 2].map(k => tint.points[t+i+k]), b = [0, 1, 2].map(k => tint.points[t+j+k])
+        const key = [a, b].map(p => p.map(x => x.toFixed(3)).join()).sort().join()
+        edges.set(key, edges.has(key) ? null : [a, b])
+      }
+      return {...tint, outline: [...edges.values()].filter(Boolean)}
+    })
+    this.draw()
+  }
+
+  // The picture on screen as a PNG data URL, for the printed report.
+  snapshot() {
+    cancelAnimationFrame(this.pending)
+    this.pending = null
+    this.render()
+    const out = document.createElement("canvas")
+    out.width = this.overlay.width
+    out.height = this.overlay.height
+    const ctx = out.getContext("2d")
+    ctx.fillStyle = "#fff"
+    ctx.fillRect(0, 0, out.width, out.height)
+    ctx.drawImage(this.canvas, 0, 0, out.width, out.height)
+    ctx.drawImage(this.overlay, 0, 0)
+    return out.toDataURL("image/png")
   }
 
   holes(list) {
@@ -237,6 +281,20 @@ export class Viewer {
     return {index, how: "upto"}
   }
 
+  // Height above which the part is not drawn right now.
+  ceiling() {
+    if (this.shown === "layers" && this.roads) return this.roads.layers[this.layerShown().index].z
+    return this.field || this.triangles ? this.cutZ() : NO_CUT
+  }
+
+  visibleHoles() {
+    const top = this.ceiling()+.01
+    return this.holeList.filter(h => {
+      const z = unit(h.axis)[2]
+      return h.center[2] - Math.abs(z)*h.length/2 - h.radius*Math.sqrt(Math.max(0, 1-z*z)) < top
+    })
+  }
+
   surfaceData() {
     const cell = this.field ? Math.min(...this.field.spacing) : 0
     if (!this.prepared) {
@@ -315,7 +373,7 @@ export class Viewer {
     const note = document.createElement("div")
     note.setAttribute("role", "alert")
     note.textContent = "The 3D view needs WebGL2. Turn on hardware acceleration or update the browser. Results and numbers still work."
-    Object.assign(note.style, {position: "absolute", left: "10%", right: "10%", top: "42%", textAlign: "center", color: "#7a431d"})
+    Object.assign(note.style, {position: "absolute", left: "10%", right: "10%", top: "42%", textAlign: "center", color: "var(--warn-ink)"})
     this.canvas.after(note)
   }
 
@@ -434,6 +492,7 @@ export class Viewer {
     gl.useProgram(p.p)
     gl.uniformMatrix4fv(p.u("uMVP"), false, this.mvp)
     gl.uniform2fv(p.u("uAnchor"), anchor)
+    gl.uniform1i(p.u("uDark"), this.dark ? 1 : 0)
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     gl.depthMask(false)
@@ -574,6 +633,7 @@ export class Viewer {
     const pitch = roads.height*f.px*dpr()   // pixels per layer
     const detail = clamp((pitch-2.6)/2.4, 0, 1)
     gl.uniform3fv(p.u("uPalette"), palette)
+    gl.uniform3fv(p.u("uPaper"), this.dark ? [.11, .13, .17] : [.91, .93, .95])
     gl.uniform1i(p.u("uColourBy"), ["feature", "field", "bond"].indexOf(this.colorKey))
     gl.uniform1i(p.u("uSupport"), roads.features.indexOf("support"))
     gl.uniform1i(p.u("uLayerBond"), roads.layers.some(l => l.bond != null) ? 1 : 0)
@@ -639,10 +699,13 @@ export class Viewer {
 
   decodePick(f, x, y, type, id) {
     const {origin, dir} = this.ray(f, x, y)
-    let point, normal
+    let point, normal, layer
     if (type === 3) {
       const {cell, f: side} = this.faces[id]
-      return {cell, face: names[side], point: this.field.spacing.map((s, d) => this.field.origin[d]+(cell[d]+.5)*s)}
+      const n = [0, 0, 0]
+      n[side >> 1] = side % 2 ? 1 : -1
+      return {cell, face: names[side], normal: n,
+        point: this.field.spacing.map((s, d) => this.field.origin[d]+(cell[d]+.5+n[d]/2)*s)}
     } else if (type === 1) {
       const rest = [0, 1, 2].map(v => [...this.prepared.positions.subarray(9*id+3*v, 9*id+3*v+3)])
       const [a, b, c] = rest.map(p => add(p, this.moveAt(p), this.scale))
@@ -660,7 +723,8 @@ export class Viewer {
     } else if (type === 4) {
       const data = this.elevation >= 0 ? this.roads.reverse : this.roads.forward
       const [x0, y0, x1, y1] = data.xy.subarray(4*id, 4*id+4)
-      const l = this.roads.layers[data.layer[id]], half = data.width[id]/200
+      layer = data.layer[id]
+      const l = this.roads.layers[layer], half = data.width[id]/200
       const along = [x1-x0, y1-y0], length = along[0]**2+along[1]**2 || 1
       // The ray enters the bead through its top or through the side facing the camera: keep the first.
       const span = Math.sqrt(length), axis = [along[0]/span, along[1]/span, 0]
@@ -673,14 +737,14 @@ export class Viewer {
       normal = flat ? [0, 0, 1] : side
     } else return null
     const step = this.field ? Math.min(...this.field.spacing) : 0
-    return {cell: this.field?.nearest(add(point, normal, -.5*step)), face: faceName(normal), point}
+    return {cell: this.field?.nearest(add(point, normal, -.5*step)), face: faceName(normal), point, normal, layer}
   }
 
   // Hole under the cursor (canvas CSS pixels): an opening facing the camera, or the bore seen side-on.
   holeAt(x, y) {
     const f = this.frame(), {origin, dir} = this.ray(f, x, y)
     let best = null, nearest = Infinity
-    for (const hole of this.holeList) {
+    for (const hole of this.visibleHoles()) {
       const axis = unit(hole.axis), facing = dot(axis, f.normal)
       let t = Infinity
       if (Math.abs(facing) > .15) {
@@ -712,10 +776,11 @@ export class Viewer {
       ctx.font = "600 11px system-ui"
       ctx.textAlign = "center"
       ctx.textBaseline = "middle"
-      ctx.fillStyle = "#4d6780"
+      ctx.fillStyle = this.dark ? "#a9b6c8" : "#4d6780"
       ctx.fillText("10 mm", ...this.project(f, [this.box()[0][0]+5, y[0]+Math.min(5, (this.box()[0][1]-y[0])/2), z]))
     }
-    for (const hole of this.holeList) this.drawHole(f, hole, at)
+    this.drawTints(f, at)
+    for (const hole of this.visibleHoles()) this.drawHole(f, hole, at)
     this.markers(f, at)
     if (this.probe && this.field) {
       const {origin, spacing} = this.field
@@ -754,7 +819,7 @@ export class Viewer {
     const u = unit(Math.abs(axis[2]) < .9 ? [-axis[1], axis[0], 0] : [0, -axis[2], axis[1]])
     const v = [axis[1]*u[2]-axis[2]*u[1], axis[2]*u[0]-axis[0]*u[2], axis[0]*u[1]-axis[1]*u[0]]
     const hover = hole === this.hovered
-    const ink = hole.role === "fixed" ? "#1b5083" : hole.role === "load" ? "#c24620" : "#0b7a80"
+    const ink = hole.role === "fixed" ? "#1f5fbf" : hole.role === "load" ? "#d9480f" : "#4a5261"
     const ring = (end, radius) => {
       const centre = add(hole.center, axis, end*hole.length/2)
       ctx.beginPath()
@@ -782,81 +847,133 @@ export class Viewer {
         ctx.setLineDash([])
       }
     }
+    if (hole.label) {
+      const end = Math.abs(facing) > .15 ? Math.sign(facing) : 1
+      const [x, y] = at(add(add(hole.center, axis, end*hole.length/2), v, -hole.radius))
+      ctx.save()
+      ctx.font = "700 11px system-ui"
+      ctx.textAlign = "center"
+      ctx.textBaseline = "middle"
+      ctx.fillStyle = "#fff"
+      ctx.strokeStyle = ink
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.arc(x, y, 8, 0, 2*Math.PI)
+      ctx.fill()
+      ctx.stroke()
+      ctx.fillStyle = "#14171c"
+      ctx.fillText(hole.label, x, y+.5)
+      ctx.restore()
+    }
   }
 
-  // Centre of the outer face named like "X-", or the centre of a hole.
-  markPoint(item) {
-    if (item?.center) return item.center
-    const index = names.indexOf(item)
-    if (index < 0 || !this.field) return
-    const d = index >> 1, side = index%2, {origin, spacing, bounds, cells} = this.field
-    const limit = bounds[side][d]-side, stop = this.stop(), sum = [0, 0, 0]
-    let count = 0
-    for (const c of cells) {
-      if (c[d] !== limit || c[2] >= stop) continue
-      for (let k = 0; k < 3; k++) sum[k] += origin[k] + (c[k]+(k === d ? side : .5))*spacing[k]
-      count++
+  drawTints(f, at) {
+    const ctx = this.ctx, top = this.ceiling()
+    const under = p => at([p[0], p[1], Math.min(p[2], top)])
+    for (const tint of this.tints) {
+      ctx.beginPath()
+      const facing = dot(tint.normal, f.normal) > .02
+      // No fill where it would repaint a data colour, or for a face turned away: the outline says enough.
+      if (!facing || tint.fill === false) {
+        for (const [a, b] of tint.outline) {
+          if (Math.min(a[2], b[2]) > top) continue
+          ctx.moveTo(...under(a))
+          ctx.lineTo(...under(b))
+        }
+        ctx.strokeStyle = tint.color
+        ctx.lineWidth = facing ? 2.5 : 1.5
+        ctx.setLineDash(facing ? [] : [5, 4])
+        ctx.stroke()
+        ctx.setLineDash([])
+        continue
+      }
+      for (let t = 0; t + 9 <= tint.points.length; t += 9) {
+        const P = [0, 3, 6].map(i => [tint.points[t+i], tint.points[t+i+1], tint.points[t+i+2]])
+        if (P.every(p => p[2] > top + 1e-6)) continue
+        const [a, b, c] = P.map(under)
+        // one winding for all, so the nonzero fill has no seams and no holes
+        const clockwise = (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]) < 0
+        ctx.moveTo(...a)
+        ctx.lineTo(...(clockwise ? c : b))
+        ctx.lineTo(...(clockwise ? b : c))
+        ctx.closePath()
+      }
+      ctx.fillStyle = tint.color + "4d"
+      ctx.fill()
     }
-    return count ? sum.map(v => v/count) : undefined
   }
 
   markers(f, at) {
     const ctx = this.ctx
-    for (const [spec, fixed] of [[this.fixed, true], [this.loaded, false]]) {
-      for (const item of Array.isArray(spec) ? spec : [spec]) {
-        const point = item && this.markPoint(item)
-        if (!point) continue
-        ctx.save()
-        ctx.translate(...at(point))
-        const ink = fixed ? "#1b5083" : "#c24620"
-        ctx.strokeStyle = "#fff"
-        ctx.lineWidth = 3
-        ctx.fillStyle = ink
+    for (const {kind: type, center, dir} of this.items) {
+      ctx.save()
+      ctx.translate(...at(center))
+      const ink = type === "force" || type === "torque" ? "#d9480f" : "#1f5fbf"
+      ctx.strokeStyle = "#fff"
+      ctx.lineWidth = 3
+      ctx.fillStyle = ink
+      ctx.beginPath()
+      if (type === "fixed" || type === "table") {
+        ctx.moveTo(0, -4)
+        ctx.lineTo(-8, 8)
+        ctx.lineTo(8, 8)
+        ctx.closePath()
+        ctx.stroke()
+        ctx.fill()
+        ctx.strokeStyle = ink
+        ctx.lineWidth = 2
+        ctx.setLineDash(type === "table" ? [3, 2] : [])
         ctx.beginPath()
-        if (fixed) {
-          ctx.moveTo(0, -4)
-          ctx.lineTo(-8, 8)
-          ctx.lineTo(8, 8)
+        ctx.moveTo(-11, 12)
+        ctx.lineTo(11, 12)
+        ctx.stroke()
+      } else if (type === "force") {
+        const size = Math.hypot(...dir) || 1
+        const dx = dot(dir, f.right), dy = dot(dir, f.down), length = Math.hypot(dx, dy)/size
+        if (length > .08) {
+          ctx.rotate(Math.atan2(dy, dx))
+          const start = -20-32*length
+          for (const [x, y] of [[0, 0], [-14, -7], [-14, -2.5], [start, -2.5], [start, 2.5], [-14, 2.5], [-14, 7]]) ctx.lineTo(x, y)
           ctx.closePath()
           ctx.stroke()
           ctx.fill()
-          ctx.strokeStyle = ink
-          ctx.lineWidth = 2
-          ctx.beginPath()
-          ctx.moveTo(-10, 11)
-          ctx.lineTo(10, 11)
+        } else {
+          // seen end on: a dot when it points at the viewer, a cross when it points away
+          ctx.arc(0, 0, 7, 0, 2*Math.PI)
           ctx.stroke()
-        } else if (this.force && Math.hypot(...this.force)) {
-          const dx = dot(this.force, f.right), dy = dot(this.force, f.down)
-          const length = Math.hypot(dx, dy)/Math.hypot(...this.force)
-          if (length > .08) {
-            ctx.rotate(Math.atan2(dy, dx))
-            const start = -18-30*length
-            for (const [x, y] of [[0, 0], [-13, -6], [-13, -2], [start, -2], [start, 2], [-13, 2], [-13, 6]]) ctx.lineTo(x, y)
-            ctx.closePath()
-            ctx.stroke()
+          ctx.fill()
+          ctx.beginPath()
+          if (dot(f.normal, dir) > 0) {
+            ctx.fillStyle = "#fff"
+            ctx.arc(0, 0, 2.5, 0, 2*Math.PI)
             ctx.fill()
           } else {
-            ctx.arc(0, 0, 6, 0, 2*Math.PI)
+            ctx.lineWidth = 1.5
+            for (const s of [-1, 1]) { ctx.moveTo(-3, -3*s); ctx.lineTo(3, 3*s) }
             ctx.stroke()
-            ctx.fill()
-            ctx.beginPath()
-            if (dot(f.normal, this.force) > 0) {
-              ctx.fillStyle = "#fff"
-              ctx.arc(0, 0, 2, 0, 2*Math.PI)
-              ctx.fill()
-            } else {
-              ctx.lineWidth = 1.5
-              ctx.moveTo(-3, -3)
-              ctx.lineTo(3, 3)
-              ctx.moveTo(-3, 3)
-              ctx.lineTo(3, -3)
-              ctx.stroke()
-            }
           }
         }
-        ctx.restore()
+      } else {
+        // twist: an open ring around the axis, turning by the right-hand rule
+        const turn = dot(dir, f.normal) >= 0 ? -1 : 1
+        for (const [style, width] of [["#fff", 5], [ink, 2.5]]) {
+          ctx.strokeStyle = style
+          ctx.lineWidth = width
+          ctx.beginPath()
+          ctx.arc(0, 0, 14, 0, turn*1.6*Math.PI, turn < 0)
+          ctx.stroke()
+        }
+        const end = turn*1.6*Math.PI
+        ctx.translate(14*Math.cos(end), 14*Math.sin(end))
+        ctx.rotate(end + turn*Math.PI/2)
+        ctx.beginPath()
+        ctx.moveTo(8, 0)
+        ctx.lineTo(-2, -5)
+        ctx.lineTo(-2, 5)
+        ctx.closePath()
+        ctx.fill()
       }
+      ctx.restore()
     }
   }
 
@@ -966,9 +1083,9 @@ export class Viewer {
       drag = null
       if (!click) return
       const hole = this.holeAt(...this.local(e))
-      if (hole && this.onHole) return this.onHole(hole)
+      if (hole && this.onHole) return this.onHole(hole, e)
       const hit = this.pick(e.clientX, e.clientY)
-      if (hit?.cell) this.onPick?.(hit.cell, hit.face)
+      if (hit) this.onPick?.(hit, e)
     })
     c.addEventListener("wheel", e => {
       e.preventDefault()

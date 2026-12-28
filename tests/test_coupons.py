@@ -97,8 +97,9 @@ class FitTests(unittest.TestCase):
     def test_round_trip_and_material_file(self):
         xy, z, e_xy, e_z = 40., 25., .8 * BASIC.E_xy, .8 * BASIC.E_z
         shear = 2 * (1 + BASIC.nu13)
-        rows = (specimen("flat", BASIC.k_X1 * xy * 81 / 48, BASIC.k_E1 * e_xy, BASIC.k_E1 * e_xy / e_z * shear)
-                + specimen("upright", z * .8 * 64 / 39, e_z, shear))
+        ratio_xy, ratio_z, _ = coupons.flexural_ratios("GFG00")
+        rows = (specimen("flat", BASIC.k_X1 * xy * ratio_xy, BASIC.k_E1 * e_xy, BASIC.k_E1 * e_xy / e_z * shear)
+                + specimen("upright", z * .8 * ratio_z, e_z, shear))
         result = fit(rows, BASIC, bond=.8)
         with TemporaryDirectory() as folder:
             path = Path(folder) / "material.json"
@@ -112,7 +113,7 @@ class FitTests(unittest.TestCase):
         stiffness, strengths = infill_C_and_strength(material, .15, "gyroid")
         compliance = np.linalg.inv(stiffness)
         e_model = 1 / compliance[0, 0]
-        rows += specimen("infill", .8 * strengths[0] * 81 / 48, 1.2 * e_model,
+        rows += specimen("infill", .8 * strengths[0] * ratio_xy, 1.2 * e_model,
                          2.7 * max(1, compliance[2, 2] / compliance[0, 0]))
         result = fit(rows, BASIC, INFILL, bond=.8)
         self.assertAlmostEqual(result["infill"]["strength"]["mean"], .8, places=6)

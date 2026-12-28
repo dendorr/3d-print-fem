@@ -3,108 +3,122 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>REA FEM · Static study</title>
+<meta name="color-scheme" content="light dark">
+<title>REA FEM</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
 </head>
 <body>
 <header>
-  <div class="brand"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 25 15 3l15 22H2Zm0 0 18-14-2 14L9 14l21 11M15 3l3 22"/></svg>REA <b>FEM</b></div>
-  <span class="divider"></span><span id="filename">Static study</span><span id="example" hidden>Example</span>
+  <h1 class="brand"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 9h16M4 17h16M4 21h16" stroke="currentColor" stroke-width="2"/><path class="weak" d="M4 13h6l2-2 2 4 2-2h4" fill="none" stroke-width="2"/></svg>REA FEM</h1>
+  <p id="partName">No part open</p>
+  <p id="partMeta"></p>
   <div class="actions">
-    <button id="demo">Example study</button>
-    <button id="export" disabled><i data-icon="save"></i>Save report</button>
-    <button id="open"><i data-icon="open"></i>Open part</button>
+    <button type="button" id="demo" class="quiet">Example part</button>
+    <button type="button" id="gcode" class="quiet" disabled title="Attach the .gcode.3mf you sliced yourself, in the same orientation">Use my .gcode.3mf</button>
+    <button type="button" id="open">Open part</button>
     <input id="upload" type="file" accept=".stl,.3mf,.step,.stp" hidden>
+    <input id="gcodeFile" type="file" accept=".3mf,.gcode" hidden>
   </div>
 </header>
-<main>
-<aside>
-  <div class="title"><h1>Study setup</h1><button id="help" class="icon" aria-label="How to run a study" title="How to run a study"><i data-icon="help"></i></button></div>
-  <form id="setup">
-  <fieldset id="inputs">
-    <details open><summary><i data-icon="printer"></i>Print profile</summary>
-      <label>Printer & nozzle<select id="printer" required></select></label>
-      <label>Filament<select id="filament" required></select></label>
-      <label>Process<select id="process" required></select></label>
-      <div class="pair"><span id="materialNote"></span><button type="button" class="link" id="custom">Load data</button><input id="data" type="file" accept=".json" hidden></div>
-    </details>
-    <details open><summary><i data-icon="force"></i>Boundary conditions</summary>
-      <div class="columns">
-        <label><span class="support dot"></span>Fixed face<select id="fixed" required></select></label>
-        <label><span class="force dot"></span>Loaded face<select id="loaded" required></select></label>
-      </div>
-      <div class="label">Total force (N)</div>
-      <div class="columns vectors">
-        <label>X<input type="number" step="any" id="fx" required></label>
-        <label>Y<input type="number" step="any" id="fy" required></label>
-        <label>Z<input type="number" step="any" id="fz" required></label>
-      </div>
-      <p>Faces are the outermost mesh planes. +Z points up from the build plate.</p>
-    </details>
-    <details open><summary><i data-icon="mesh"></i>Mesh & target</summary>
-      <label class="check"><input type="checkbox" id="layers">Resolve nominal print layers</label>
-      <div class="columns">
-        <label>Cell size (mm)<input type="number" id="voxel" min="0.001" step="any" value="1" required></label>
-        <label>Min. safety factor<input type="number" id="target" min="1" step="any" value="1.5" required></label>
-      </div>
-      <p id="resolution">Uniform cells. A cell can span several layers.</p>
-    </details>
-    <details><summary><i data-icon="compare"></i>Comparison settings</summary>
-      <div class="columns"><label>Extra wall counts<input id="walls" value="3, 5"></label><label>Extra infill (%)<input id="fills" value="30, 60"></label></div>
-      <p>Separate values with commas. The profile is included in every comparison.</p>
-    </details>
-  </fieldset>
-  </form>
-  <div class="solve">
-    <button id="run" form="setup" class="primary"><i data-icon="run"></i>Run analysis</button>
-    <button id="compare"><i data-icon="compare"></i>Compare settings</button>
-  </div>
-</aside>
-<section class="workspace">
-  <div class="viewport" id="viewport">
-    <canvas id="canvas" tabindex="0" aria-label="3D part. Drag to orbit, wheel to zoom, shift and drag to pan. Click a cell to inspect."></canvas>
-    <div class="toolbar">
-      <select aria-label="Displayed result" id="mode">
-        <option value="model">Geometry</option><option value="stress">Von Mises stress</option>
-        <option value="displacement">Displacement</option><option value="safety">Safety factor</option>
-        <option value="normal">Z normal stress</option><option value="shear">Interlayer shear</option>
-      </select>
-      <button class="icon" id="mesh" aria-label="Toggle mesh" aria-pressed="false" title="Toggle mesh"><i data-icon="mesh"></i></button>
-      <button class="icon" id="shape" aria-label="Toggle amplified deformation" aria-pressed="false" title="Amplify deformation"><i data-icon="shape"></i></button>
-      <span class="spacer"></span>
-      <select aria-label="Camera" id="view"><option value="iso">Isometric</option><option value="top">Top</option><option value="front">Front</option><option value="right">Right</option></select>
-      <button class="icon" id="fit" title="Fit part" aria-label="Fit part"><i data-icon="fit"></i></button>
+<main id="main">
+  <aside id="setup" aria-label="Test setup">
+    <div class="scroll">
+      <section aria-labelledby="h-print">
+        <h2 id="h-print"><span>1</span>Print</h2>
+        <label class="side">Printer<select id="printer"></select></label>
+        <label class="side">Filament<select id="filament"></select></label>
+        <p id="materialNote" class="note"></p>
+        <label class="side">Process<select id="process"></select></label>
+        <label class="side">Face up<select id="build" title="Which side of the model points up while it prints"></select></label>
+        <details id="tune">
+          <summary>Change slicer settings</summary>
+          <div class="pair">
+            <label>Walls<input id="o_wall_loops" type="number" min="0" max="20" step="1" placeholder="from profile"></label>
+            <label>Infill (%)<input id="o_sparse_infill_density" type="number" min="0" max="100" step="5" placeholder="from profile"></label>
+            <label>Infill pattern<select id="o_sparse_infill_pattern"></select></label>
+            <label>Nozzle (°C)<input id="o_nozzle_temperature" type="number" min="150" max="320" step="5" placeholder="from profile"></label>
+            <label>Layer height (mm)<input id="o_layer_height" type="number" min="0.05" max="0.6" step="0.01" placeholder="from profile"></label>
+          </div>
+        </details>
+        <button type="button" id="material" class="link">Load material data…</button>
+        <input id="materialFile" type="file" accept=".json" hidden>
+      </section>
+      <section aria-labelledby="h-hold">
+        <h2 id="h-hold"><span>2</span>Hold it</h2>
+        <ul id="supports" class="items"></ul>
+        <select id="addSupport" aria-label="Add a support"></select>
+      </section>
+      <section aria-labelledby="h-load">
+        <h2 id="h-load"><span>3</span>Load it</h2>
+        <div id="cases"></div>
+        <button type="button" id="addCase" class="link">Add another load case</button>
+      </section>
     </div>
-    <div id="legend" hidden><strong id="unit"></strong><div><div id="scale"></div><div id="ticks"></div></div></div>
-    <div id="probe" hidden><div id="readout"></div><div id="assign" hidden><button id="supportPick">Fix plane</button> <button id="loadPick">Load plane</button></div><button id="dismiss" aria-label="Close probe">×</button></div>
-    <div id="notice" role="alert" hidden></div>
-    <div class="section" hidden><i data-icon="slice"></i><label for="cut" id="cutlabel">Z section</label><input id="cut" type="range" min="1" max="1" value="1"><output id="depth" for="cut"></output></div>
-    <div id="status" role="status">Opening study…</div>
-  </div>
-  <div class="results">
-    <div class="pair"><h2 id="resultTitle">Model</h2><button class="link" id="critical" hidden>Critical section</button><button id="trials" class="link" hidden>Show comparison</button></div>
-    <div id="metrics"></div>
-    <p id="context"></p>
-  </div>
-</section>
+    <div class="go">
+      <div class="pair">
+        <label>Target safety factor<input id="target" type="number" min="1" step="0.1" value="1.5"></label>
+        <label>Detail<select id="quality"><option value="draft">Draft (fast)</option><option value="standard" selected>Standard</option><option value="fine">Fine (slow)</option></select></label>
+      </div>
+      <button type="button" id="run" class="primary" aria-describedby="why">Analyze strength</button>
+      <p id="why" class="note"></p>
+    </div>
+  </aside>
+
+  <section id="stage" aria-label="3D view">
+    <canvas id="canvas" tabindex="0" aria-label="3D view of the part. Drag to orbit, wheel to zoom, Shift and drag to pan, arrow keys to turn. In the layer view, up and down arrows step through layers. Click a face or a hole to add a support or a load."></canvas>
+    <div class="bar">
+      <fieldset class="seg" id="display"><legend class="sr">Show</legend>
+        <label><input type="radio" name="display" value="surface" checked><span>Part</span></label>
+        <label><input type="radio" name="display" value="layers" disabled><span>Layers</span></label>
+        <label><input type="radio" name="display" value="cells" disabled><span>Cells</span></label>
+      </fieldset>
+      <label class="inline">Colour<select id="colour"></select></label>
+      <span class="grow"></span>
+      <button type="button" id="edges" class="icon" aria-pressed="false" aria-label="Show cell edges" title="Show cell edges" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h18v18H3zM3 9h18M3 15h18M9 3v18m6-18v18"/></svg></button>
+      <button type="button" id="deform" class="icon" aria-pressed="false" aria-label="Exaggerate movement" title="Exaggerate movement" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5q8 6 18 2v10q-10 4-18-2zM3 10q8 6 18 2"/></svg></button>
+      <select id="view" aria-label="Camera view"><option value="iso">Isometric</option><option value="top">Top</option><option value="front">Front</option><option value="right">Right</option></select>
+      <button type="button" id="fit" class="icon" aria-label="Fit part in view" title="Fit part in view"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg></button>
+    </div>
+    <div id="legend" hidden></div>
+    <div id="rail" role="group" aria-label="Layers" hidden>
+      <button type="button" id="play" class="icon" aria-label="Play layers" title="Play layers"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="playShape" d="M7 4l13 8-13 8z"/></svg></button>
+      <output id="layerNow" for="layer"></output>
+      <div class="track">
+        <canvas id="strip" aria-hidden="true" title="Weld strength of each layer. Click a layer."></canvas>
+        <input id="layer" type="range" min="1" max="1" value="1" aria-label="Layer">
+      </div>
+      <span id="layerCount"></span>
+      <button type="button" id="single" aria-pressed="false" title="Show only this layer; layers below stay faint">Only this layer</button>
+      <button type="button" id="weakest" title="Jump to the weakest weld between layers">Weakest weld</button>
+    </div>
+    <div id="readout" hidden></div>
+    <div id="cutbar" hidden><label for="cut">Cut height</label><input id="cut" type="range" min="1" max="1" value="1"><output id="depth" for="cut"></output></div>
+    <div id="pop" role="dialog" aria-label="Selected spot" hidden></div>
+    <div id="progress" hidden>
+      <p id="progressText" role="status"></p>
+      <progress id="progressBar" max="1"></progress>
+      <span id="elapsed"></span>
+      <button type="button" id="cancel">Cancel</button>
+    </div>
+    <div id="alert" role="alert" hidden><p id="alertText"></p><button type="button" id="dismiss" class="icon" aria-label="Dismiss message">×</button></div>
+    <div id="empty" hidden><h2>Open a part to start</h2><p>STL, 3MF or STEP, in millimetres. You will see its printed layers, where it breaks and why.</p><button type="button" id="emptyOpen" class="primary">Open part</button></div>
+  </section>
+
+  <aside id="panel" aria-label="Results">
+    <div role="tablist" aria-label="Results">
+      <button type="button" role="tab" id="tab-result" aria-selected="true" aria-controls="p-result">Result</button>
+      <button type="button" role="tab" id="tab-compare" aria-selected="false" aria-controls="p-compare" tabindex="-1">Compare</button>
+      <button type="button" role="tab" id="tab-improve" aria-selected="false" aria-controls="p-improve" tabindex="-1">Improve</button>
+    </div>
+    <div role="tabpanel" id="p-result" aria-labelledby="tab-result"></div>
+    <div role="tabpanel" id="p-compare" aria-labelledby="tab-compare" hidden></div>
+    <div role="tabpanel" id="p-improve" aria-labelledby="tab-improve" hidden></div>
+  </aside>
 </main>
-<footer><span id="size"></span><span id="cells"></span><span id="amplification"></span><span class="spacer"></span><span>Drag to orbit · Shift + drag to pan · Scroll to zoom · Click to probe</span></footer>
-<dialog id="guide">
-  <form method="dialog"><button class="icon" aria-label="Close">×</button></form>
-  <h2>Run a static study</h2>
-  <ol>
-    <li>Explore the example or open a closed STL in mm, a single-part 3MF, or a STEP solid (.step, .stp). Orient the part for printing before export.</li>
-    <li>Choose a printer, filament and process. A print preset alone cannot predict strength. Load a local mechanical data file when required.</li>
-    <li>Click an outer face or use the selectors. Choose the extreme plane held still and the plane carrying a distributed force. Enter the force components in newtons. A downward load has a negative Z value.</li>
-    <li>Run the analysis. Switch fields, drag the section slider and click a cell for estimated values. The deformed shape is amplified for visibility.</li>
-    <li>Compare settings to find the lightest tested combination meeting the target. Click a trial to see its field. Choose Critical section to inspect the lowest safety factor.</li>
-  </ol>
-  <p>The model assumes bonded material and static loads. Layer mode uses the nominal layer height. It cannot predict crack growth or fatigue life. Check mesh convergence and test the physical part.</p>
-</dialog>
-<dialog id="comparison"><form method="dialog"><button class="icon" aria-label="Close">×</button></form>
-<h2>Print comparison</h2><p id="verdict"></p>
-<table><thead><tr><th>Walls</th><th>Infill</th><th>Mass</th><th>Safety</th><th>Max travel</th><th>Field</th></tr></thead><tbody id="rows"></tbody></table>
-</dialog>
-</body></html>
+<footer><span id="sliceNote"></span><span class="grow"></span><span>Estimates for design decisions, not a certification. Break a test print before you trust a part.</span></footer>
+<p id="announce" class="sr" aria-live="polite"></p>
+<div id="report"></div>
+</body>
+</html>
